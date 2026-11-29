@@ -55,6 +55,18 @@ Governing specification: [spec.md](./spec.md)
   ```
 - Result: AC-087-1 `PASS`, AC-087-2 `PASS`, AC-088-1 `PASS`, AC-088-2 `PASS`, AC-089-1 `PASS`, AC-089-2 `PASS` — Full regression suite (`390 passed`, `0` failed, `0` skipped), JS syntax check, mutation testing, and peer review all passed locally; live hub rollout (`v0.10.0`) awaits merge/deploy.
 
+### Run 2 — 2026-11-29
+
+- Checked: Live production deployment verification on `https://collab.vinhthang.dev` (`9074b1ec603c99013f836f25cc64134ecfaf138f`, PR `#32`, CI/CD run `#46277025288`)
+- Command: `curl -fsS https://collab.vinhthang.dev/api/health && curl -fsS https://collab.vinhthang.dev/api/v1/feature-catalog && curl -fsS -X POST https://collab.vinhthang.dev/mcp ... tools/list` (exit code: `0`)
+- Output excerpt:
+  ```text
+  {"status":"ok","service":"collab-mcp","version":"4.9.0","books_repo":"vinhthang/collab-books"}
+  GET /api/v1/feature-catalog -> 200 (14 existing_feature_areas, 34 tool_to_feature_area mappings, bug_report_rules, feature_request_rules)
+  tools/list -> tool_count: 34, new_tools: ['submit_feature_request', 'query_feature_requests', 'triage_feature_request']
+  ```
+- Result: Live production `v4.9.0` (`collab-mcp:v0.10.0`) rollout verified healthy across REST (`/api/health`, `/api/v1/feature-catalog`) and MCP (`tools/list`).
+
 ## Real-world observations
 
-No real-world confirmation has been recorded.
+- `2026-11-29`: PR `#32` squash-merged to `main` (`9074b1ec`); CI/CD `Build & Publish collab-mcp Container Image` run `#46277025288` succeeded; live hub `https://collab.vinhthang.dev` verified serving `"4.9.0"` with `34` MCP tools and `/api/v1/feature-catalog`. Remains `In-Testing` awaiting explicit human confirmation after using `/admin#features`.
