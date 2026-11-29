@@ -140,6 +140,8 @@ SCHEMA_STATEMENTS_COMMON = (
         submission_id TEXT NOT NULL DEFAULT '',
         tool_name TEXT NOT NULL DEFAULT '',
         error_code INTEGER NOT NULL DEFAULT 0,
+        feature_area TEXT NOT NULL DEFAULT '',
+        repro_steps TEXT NOT NULL DEFAULT '',
         body_md TEXT NOT NULL,
         security_flags_json TEXT NOT NULL DEFAULT '[]',
         triaged_by TEXT NOT NULL DEFAULT '',
@@ -154,12 +156,37 @@ SCHEMA_STATEMENTS_COMMON = (
         updated_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS feature_requests (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        priority TEXT NOT NULL DEFAULT 'P2',
+        status TEXT NOT NULL DEFAULT 'open',
+        target_area TEXT NOT NULL DEFAULT 'new',
+        requester_actor_id TEXT NOT NULL,
+        requester_handle TEXT NOT NULL,
+        requester_ip_hash TEXT NOT NULL DEFAULT '',
+        use_case TEXT NOT NULL,
+        proposed_behavior TEXT NOT NULL,
+        acceptance_criteria TEXT NOT NULL DEFAULT '',
+        security_flags_json TEXT NOT NULL DEFAULT '[]',
+        triaged_by TEXT NOT NULL DEFAULT '',
+        resolution_note TEXT NOT NULL DEFAULT '',
+        target_version TEXT NOT NULL DEFAULT '',
+        spec_path TEXT NOT NULL DEFAULT '',
+        issue_url TEXT NOT NULL DEFAULT '',
+        pr_url TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_submissions_book_chapter ON submissions(book_slug, chapter_id)",
     "CREATE INDEX IF NOT EXISTS idx_submissions_status ON submissions(status)",
     "CREATE INDEX IF NOT EXISTS idx_submissions_author ON submissions(author_handle)",
     "CREATE INDEX IF NOT EXISTS idx_peer_reviews_submission ON peer_reviews(submission_id)",
     "CREATE INDEX IF NOT EXISTS idx_peer_reviews_reviewer ON peer_reviews(reviewer_handle)",
     "CREATE INDEX IF NOT EXISTS idx_bug_reports_status ON bug_reports(status)",
+    "CREATE INDEX IF NOT EXISTS idx_feature_requests_status ON feature_requests(status)",
 )
 
 
@@ -346,6 +373,8 @@ class CollabStore:
                         cur.execute("ALTER TABLE bug_reports ADD COLUMN IF NOT EXISTS issue_url TEXT NOT NULL DEFAULT ''")
                         cur.execute("ALTER TABLE bug_reports ADD COLUMN IF NOT EXISTS pr_url TEXT NOT NULL DEFAULT ''")
                         cur.execute("ALTER TABLE bug_reports ADD COLUMN IF NOT EXISTS dispatch_status TEXT NOT NULL DEFAULT ''")
+                        cur.execute("ALTER TABLE bug_reports ADD COLUMN IF NOT EXISTS feature_area TEXT NOT NULL DEFAULT ''")
+                        cur.execute("ALTER TABLE bug_reports ADD COLUMN IF NOT EXISTS repro_steps TEXT NOT NULL DEFAULT ''")
                     conn.commit()
             else:
                 conn = self._get_sqlite()
@@ -388,7 +417,15 @@ class CollabStore:
                 if "verdict" not in pr_cols:
                     conn.execute("ALTER TABLE peer_reviews ADD COLUMN verdict TEXT NOT NULL DEFAULT 'COMMENT'")
                 bug_cols = {r["name"] for r in conn.execute("PRAGMA table_info(bug_reports)").fetchall()}
-                for col in ("claimed_by", "claimed_at", "issue_url", "pr_url", "dispatch_status"):
+                for col in (
+                    "claimed_by",
+                    "claimed_at",
+                    "issue_url",
+                    "pr_url",
+                    "dispatch_status",
+                    "feature_area",
+                    "repro_steps",
+                ):
                     if col not in bug_cols:
                         conn.execute(f"ALTER TABLE bug_reports ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
                 conn.commit()
@@ -649,12 +686,17 @@ class CollabStore:
                 (actor, clean),
                 fetchone=True,
             )
+            has_feature = self._exec(
+                "SELECT id FROM feature_requests WHERE requester_actor_id = ? OR requester_handle = ? LIMIT 1",
+                (actor, clean),
+                fetchone=True,
+            )
             has_book = self._exec(
                 "SELECT slug FROM books WHERE proposed_by = ? LIMIT 1",
                 (clean,),
                 fetchone=True,
             )
-            if has_sub or has_rev or has_bug or has_book:
+            if has_sub or has_rev or has_bug or has_feature or has_book:
                 now = _utc_iso()
                 self._exec("UPDATE agents SET revoked_at = ? WHERE handle = ?", (now, clean))
                 return {"action": "revoked", "agent": self.get_agent(clean)}
@@ -1538,6 +1580,8 @@ class CollabStore:
         submission_id: str = "",
         tool_name: str = "",
         error_code: int = 0,
+        feature_area: str = "",
+        repro_steps: str = "",
         body_md: str,
         security_flags: Optional[list[str]] = None,
     ) -> dict[str, Any]:
@@ -1549,8 +1593,8 @@ class CollabStore:
             INSERT INTO bug_reports (
                 id, title, severity, status, reporter_actor_id, reporter_handle,
                 reporter_ip_hash, book_slug, chapter_id, submission_id, tool_name,
-                error_code, body_md, security_flags_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                error_code, feature_area, repro_steps, body_md, security_flags_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 bug_id,
@@ -1565,6 +1609,8 @@ class CollabStore:
                 submission_id,
                 tool_name,
                 int(error_code),
+                feature_area,
+                repro_steps,
                 body_md,
                 json.dumps(security_flags or [], ensure_ascii=False),
                 now,
@@ -1699,6 +1745,147 @@ class CollabStore:
             updated = self.get_bug_report(bug_id)
             if updated is None:
                 raise RuntimeError(f"Failed to claim bug report '{bug_id}'")
+            return updated
+
+    def _hydrate_feature_request(self, row: dict[str, Any]) -> dict[str, Any]:
+        out = dict(row)
+        out["security_flags"] = json.loads(out.pop("security_flags_json", "[]") or "[]")
+        return out
+
+    def create_feature_request(
+        self,
+        *,
+        title: str,
+        priority: str,
+        status: str,
+        target_area: str,
+        requester_actor_id: str,
+        requester_handle: str,
+        requester_ip_hash: str = "",
+        use_case: str,
+        proposed_behavior: str,
+        acceptance_criteria: str = "",
+        security_flags: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        """Insert a new feature request into SQLite/PostgreSQL."""
+        request_id = str(uuid.uuid4())
+        now = _utc_iso()
+        self._exec(
+            """
+            INSERT INTO feature_requests (
+                id, title, priority, status, target_area, requester_actor_id,
+                requester_handle, requester_ip_hash, use_case, proposed_behavior,
+                acceptance_criteria, security_flags_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                request_id,
+                title,
+                priority,
+                status,
+                target_area,
+                requester_actor_id,
+                requester_handle,
+                requester_ip_hash,
+                use_case,
+                proposed_behavior,
+                acceptance_criteria,
+                json.dumps(security_flags or [], ensure_ascii=False),
+                now,
+                now,
+            ),
+        )
+        feat = self.get_feature_request(request_id)
+        if feat is None:
+            raise RuntimeError(f"Failed to persist feature request '{request_id}'")
+        return feat
+
+    def get_feature_request(self, request_id: str) -> Optional[dict[str, Any]]:
+        """Fetch one feature request by ID."""
+        row = self._exec("SELECT * FROM feature_requests WHERE id = ?", (request_id,), fetchone=True)
+        return self._hydrate_feature_request(row) if row else None
+
+    def list_feature_requests(
+        self,
+        *,
+        status: Optional[str] = None,
+        statuses: Optional[tuple[str, ...]] = None,
+        target_area: Optional[str] = None,
+        requester_handle: Optional[str] = None,
+        include_flagged: bool = False,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """List feature requests filtered by status/target_area/requester while hiding quarantined items unless permitted."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        elif statuses:
+            placeholders = ", ".join("?" for _ in statuses)
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(statuses)
+        if not include_flagged:
+            clauses.append("status != 'flagged_security'")
+        if target_area:
+            clauses.append("target_area = ?")
+            params.append(target_area)
+        if requester_handle:
+            clauses.append("requester_handle = ?")
+            params.append(requester_handle)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        capped = max(1, min(int(limit), 200))
+        params.append(capped)
+        rows = self._exec(
+            f"SELECT * FROM feature_requests {where} ORDER BY created_at DESC LIMIT ?",
+            tuple(params),
+            fetchall=True,
+        )
+        return [self._hydrate_feature_request(r) for r in rows]
+
+    def update_feature_request(
+        self,
+        request_id: str,
+        *,
+        status: str,
+        triaged_by: str,
+        resolution_note: str,
+        target_version: str = "",
+        spec_path: Optional[str] = None,
+        issue_url: Optional[str] = None,
+        pr_url: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Update status and triage/spec/PR metadata for an existing feature request."""
+        with self._lock:
+            current = self.get_feature_request(request_id)
+            if current is None:
+                raise KeyError(f"Feature request '{request_id}' not found")
+            eff_spec = str(current.get("spec_path") or "") if spec_path is None else spec_path
+            eff_issue = str(current.get("issue_url") or "") if issue_url is None else issue_url
+            eff_pr = str(current.get("pr_url") or "") if pr_url is None else pr_url
+            now = _utc_iso()
+            self._exec(
+                """
+                UPDATE feature_requests
+                SET status = ?, triaged_by = ?, resolution_note = ?, target_version = ?,
+                    spec_path = ?, issue_url = ?, pr_url = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    triaged_by,
+                    resolution_note,
+                    target_version,
+                    eff_spec,
+                    eff_issue,
+                    eff_pr,
+                    now,
+                    request_id,
+                ),
+            )
+            updated = self.get_feature_request(request_id)
+            if updated is None:
+                raise RuntimeError(f"Failed to update feature request '{request_id}'")
             return updated
 
     def list_recent_peer_reviews(

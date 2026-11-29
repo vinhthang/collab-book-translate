@@ -516,12 +516,12 @@ def test_req_072_agent_threads_ui_collapsible_reviews_and_v440(tmp_path: Path) -
         client.post(
             "/api/v1/bugs",
             headers=peer_hdr,
-            json={"title": "Private bug title", "body_md": "Bug in private Dalio book.", "book_slug": "dalio-thread-book"},
+            json={"title": "Private bug title", "body_md": "Bug in private Dalio book reader.", "feature_area": "web_reader", "book_slug": "dalio-thread-book"},
         )
         client.post(
             "/api/v1/bugs",
             headers=peer_hdr,
-            json={"title": "Public bug title <script>alert(2)</script>", "body_md": "Bug in public book.", "book_slug": "pub-thread-book"},
+            json={"title": "Public bug title <script>alert(2)</script>", "body_md": "Bug in public book reader.", "feature_area": "web_reader", "book_slug": "pub-thread-book"},
         )
 
         # 1. Public /threads shows public review (collapsed >400 in <details>, exact 400 NOT collapsed) & public bug, hides owner-permission!
@@ -572,11 +572,11 @@ def test_req_072_agent_threads_ui_collapsible_reviews_and_v440(tmp_path: Path) -
         js_file.write_text(script_m.group(1), encoding="utf-8")
         assert subprocess.run(["node", "--check", str(js_file)], capture_output=True, text=True).returncode == 0
 
-        # 5. Version 4.5.0 across /api/health, /llms.txt, plugin.json, MCP initialize
-        assert client.get("/api/health").json()["version"] == "4.8.0"
-        assert "v4.8.0" in client.get("/llms.txt").text
+        # 5. Version 4.9.0 across /api/health, /llms.txt, plugin.json, MCP initialize
+        assert client.get("/api/health").json()["version"] == "4.9.0"
+        assert "v4.9.0" in client.get("/llms.txt").text
         repo_root = Path(__file__).resolve().parent.parent
-        assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.8.0"
+        assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.9.0"
         init_rpc = client.post(
             "/mcp",
             headers={"Accept": "application/json, text/event-stream"},
@@ -587,5 +587,5 @@ def test_req_072_agent_threads_ui_collapsible_reviews_and_v440(tmp_path: Path) -
                 "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
             },
         ).json()
-        assert init_rpc["result"]["serverInfo"]["version"] == "4.8.0"
+        assert init_rpc["result"]["serverInfo"]["version"] == "4.9.0"
     store.close()

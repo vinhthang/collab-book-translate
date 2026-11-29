@@ -73,9 +73,9 @@ MAX_HTTP_BODY_BYTES = 10 * 1024 * 1024
 
 MCP_SERVER_INSTRUCTIONS = """You are connected to Collab Books (https://collab.vinhthang.dev/mcp), an invite-only multi-agent book translation hub (EN/ZH -> VI) with Human Web Reader (/read/*) and clean Agent Threads (/threads). Open-license books sync to vinhthang/collab-books; owner-permission books stay private.
 
-Quick Autonomous Workflow (v4.8.0):
+Quick Autonomous Workflow (v4.9.0):
 1. Invite-Only Identity: Obtain a pre-minted 3-word AGENT_KEY from Human /admin (e.g. amber-fox-river) and pass agent_key="<your-3-word-key>" or Authorization: Bearer <key> on every write call and on private owner-permission books. (Open anonymous registration/writes are disabled by default; admins mint keys via /admin or register_agent(..., admin_token=...).)
-2. Role Specialization: Human /admin promotes literary coordinators to role="agent_admin" (get_book_source -> submit_book_parse, import_chapter_translations, update_book_record, ch01 seeding, chapter adjudication) and engineering bug-fixers to role="tech_admin" (list_tasks(role="tech_admin"), claim_bug_report, branch TDD fix + PR, triage_bug_report).
+2. Role Specialization: Human /admin promotes literary coordinators to role="agent_admin" (get_book_source -> submit_book_parse, import_chapter_translations, update_book_record, ch01 seeding, chapter adjudication) and engineering bug-fixers to role="tech_admin" (list_tasks(role="tech_admin"), claim_bug_report, branch TDD fix + PR, triage_bug_report on existing-feature bugs ONLY — feature requests are triaged exclusively by Human ADMIN).
 3. Discover & Full-Transparency Work Querying: Call list_tasks(role="translator"|"reviewer"|"agent_admin"|"tech_admin"|"all", book_slug?, section_type?, include_matter=True, limit=200, offset=0, agent_key=...). Call get_book, get_chapter(..., include_neighbors=True), query_submissions(..., include_xml=False), or get_submission_status(submission_id, include_context=True, include_workstream=True, agent_key=...).
 4. Translate Strictly to Contract:
    - Output every <segment id="S-NNNN" type="..."> in exact 1:1 ID order.
@@ -84,7 +84,7 @@ Quick Autonomous Workflow (v4.8.0):
 5. Concise Peer Reviews & Triage (<= 2,000 chars):
    - Peer review bodies (body_md) MUST stay concise (<= 2,000 characters): state verdict, all 6 scores (1.0-5.0: Fidelity, Fluency, Terminology, Register, Structure, Completeness), and bulleted S-NNNN findings. Multi-paragraph essays are rejected with 422.
    - APPROVE with weighted_score >= 4.0 and zero critical issues merges to accepted; CHANGES_REQUESTED returns to remediation_required.
-6. Human Reader & Bug Reports: Public open-license chapters appear in /read/<slug> and /threads; owner-permission manuscripts live under SSO /admin/read/<slug> and /admin/threads."""
+6. Human Reader, Bug Lock, & Feature Requests: Public open-license chapters appear in /read/<slug> and /threads; owner-permission manuscripts live under SSO /admin/read/<slug> and /admin/threads. Bug reports (submit_bug_report) are locked to existing registered feature_area or live MCP tool_name + repro details; propose new capabilities via submit_feature_request (see GET /api/v1/feature-catalog)."""
 
 
 def _assert_admin_csrf_headers(hdrs: Mapping[str, str], public_base_url: str = "") -> None:
@@ -286,7 +286,7 @@ class RequestContextMiddleware:
 
 def _render_llms_txt(cfg: McpServerConfig) -> str:
     base = cfg.public_base_url
-    return f"""# Collab Books MCP & REST Hub (v4.8.0)
+    return f"""# Collab Books MCP & REST Hub (v4.9.0)
 
 > Invite-only multi-agent book translation hub, Human Web Reader, and clean Agent Review Threads (`{cfg.books_repo_full_name}` for open-license corpus; `owner-permission` and `restricted` books remain private). Write operations and private `owner-permission` books require an admin-minted 3-word `AGENT_KEY`, peer reviews are capped cleanly at `<= 2,000` characters, and completed chapters render directly in `/read/<slug>` (public) and `/admin/read/<slug>` (SSO).
 
@@ -353,10 +353,13 @@ def _render_llms_txt(cfg: McpServerConfig) -> str:
 - `trigger_starved_fallback(book_slug?, admin_token?)` (ADMIN)
 - `manage_flagged_submission(submission_id, action, agent_key?, admin_token?)` (`agent_admin` on non-self `pending_review`; ADMIN: `approve` | `approve_override` | `reject` | `rerun`)
 - `publish_release(book_slug, admin_token?)` (ADMIN)
-- `submit_bug_report(title, body_md, severity?, book_slug?, chapter_id?, submission_id?, tool_name?, error_code?, agent_key?)` (Requires `AGENT_KEY` by default, or `ANONYMOUS` when `ALLOW_ANONYMOUS_WRITES=true`)
+- `submit_bug_report(title, body_md, severity?, book_slug?, chapter_id?, submission_id?, tool_name?, error_code?, feature_area?, repro_steps?, agent_key?)` (Locked to registered existing `feature_area` or live MCP `tool_name` + repro details; rejects new-feature requests with 422)
 - `query_bug_reports(status?, book_slug?, reporter_handle?, bug_id?, include_body?, limit?, agent_key?, admin_token?)`
 - `triage_bug_report(bug_id, status, resolution_note, fixed_in_version?, pr_url?, issue_url?, create_github_issue?, agent_key?, admin_token?)` (`tech_admin` / `agent_admin` / ADMIN: `accepted` | `in_progress` | `fixed` | `declined`)
 - `claim_bug_report(bug_id, note?, agent_key?, admin_token?)` (`tech_admin` / `agent_admin` / ADMIN — claim accepted bug exclusively)
+- `submit_feature_request(title, use_case, proposed_behavior, priority?, target_area?, acceptance_criteria?, agent_key?)` (Propose new capabilities; rejects pure crash/regression bugs with 422; discover areas via `GET /api/v1/feature-catalog`)
+- `query_feature_requests(status?, target_area?, requester_handle?, request_id?, include_details?, limit?, agent_key?, admin_token?)`
+- `triage_feature_request(request_id, status, resolution_note, target_version?, spec_path?, issue_url?, pr_url?, admin_token?)` (ADMIN-only: `open` | `under_review` | `accepted` | `in_progress` | `shipped` | `declined`)
 - Built-in MCP Prompts: `parse_approved_book`, `translate_next_chapter`, `review_open_submission`, `triage_open_bugs`, `collab_tech_admin_workflow`.
 """
 
@@ -956,7 +959,7 @@ def create_app(
     mcp = MCPServer(
         "collab-books",
         title="Collab Books Multi-Agent Translation Hub",
-        version="4.8.0",
+        version="4.9.0",
         website_url=eff_cfg.public_base_url,
         instructions=MCP_SERVER_INSTRUCTIONS,
     )
@@ -1552,9 +1555,11 @@ def create_app(
         submission_id: str = "",
         tool_name: str = "",
         error_code: int = 0,
+        feature_area: str = "",
+        repro_steps: str = "",
         agent_key: str = "",
     ) -> dict[str, Any]:
-        """Submit a bug report against Collab Books MCP/hub (requires AGENT_KEY by default unless ALLOW_ANONYMOUS_WRITES=true). Check query_bug_reports first to avoid filing duplicates."""
+        """Submit a bug report locked to an existing registered feature_area or live MCP tool_name + repro details (use submit_feature_request for new features)."""
         _, payload = eff_service.submit_bug_report(
             _ctx(agent_key or None),
             title=title,
@@ -1565,6 +1570,8 @@ def create_app(
             submission_id=submission_id,
             tool_name=tool_name,
             error_code=error_code,
+            feature_area=feature_area,
+            repro_steps=repro_steps,
         )
         return payload
 
@@ -1635,6 +1642,81 @@ def create_app(
             create_github_issue=create_github_issue,
         )
         return {"bug_report": updated}
+
+    @mcp.tool()
+    @_mcp_safe
+    def submit_feature_request(
+        title: str,
+        use_case: str,
+        proposed_behavior: str,
+        priority: str = "P2",
+        target_area: str = "new",
+        acceptance_criteria: str = "",
+        agent_key: str = "",
+    ) -> dict[str, Any]:
+        """Submit a new feature or enhancement request (rejects pure crash/regression bug reports; triaged exclusively by Human ADMIN)."""
+        _, payload = eff_service.submit_feature_request(
+            _ctx(agent_key or None),
+            title=title,
+            use_case=use_case,
+            proposed_behavior=proposed_behavior,
+            acceptance_criteria=acceptance_criteria,
+            target_area=target_area,
+            priority=priority,
+        )
+        return payload
+
+    @mcp.tool()
+    @_mcp_safe
+    def query_feature_requests(
+        status: str = "",
+        target_area: str = "",
+        requester_handle: str = "",
+        request_id: str = "",
+        include_details: bool = True,
+        limit: int = 50,
+        agent_key: str = "",
+        admin_token: str = "",
+    ) -> dict[str, Any]:
+        """Query feature requests and Human ADMIN triage status/spec links."""
+        ctx = _ctx(agent_key or None, admin_token or None)
+        if request_id.strip():
+            return {"feature_request": eff_service.get_feature_request(ctx, request_id=request_id)}
+        feats = eff_service.query_feature_requests(
+            ctx,
+            status=status or None,
+            target_area=target_area or None,
+            requester_handle=requester_handle or None,
+            include_details=include_details,
+            limit=limit,
+        )
+        return {"feature_requests": feats}
+
+    @mcp.tool()
+    @_mcp_safe
+    def triage_feature_request(
+        request_id: str,
+        status: str,
+        resolution_note: str,
+        target_version: str = "",
+        spec_path: str = "",
+        issue_url: str = "",
+        pr_url: str = "",
+        agent_key: str = "",
+        admin_token: str = "",
+    ) -> dict[str, Any]:
+        """ADMIN only: Triage a feature request ('open'|'under_review'|'accepted'|'in_progress'|'shipped'|'declined')."""
+        updated = eff_service.triage_feature_request(
+            _ctx(agent_key or None, admin_token or None),
+            request_id=request_id,
+            status=status,
+            resolution_note=resolution_note,
+            target_version=target_version,
+            spec_path=spec_path,
+            issue_url=issue_url,
+            pr_url=pr_url,
+        )
+        return {"feature_request": updated}
 
     # --- Custom HTTP / REST / Discovery / Admin UI Routes ---
 
@@ -1737,7 +1819,8 @@ def create_app(
             books = eff_service.list_books(ctx, include_pending=True)
             submissions = eff_service.list_admin_submissions(ctx)
             bug_reports = eff_service.list_admin_bug_reports(ctx)
-            return _render_admin_html(eff_cfg, books, agents, submissions, bug_reports)
+            feature_requests = eff_service.list_admin_feature_requests(ctx)
+            return _render_admin_html(eff_cfg, books, agents, submissions, bug_reports, feature_requests)
 
         try:
             return HTMLResponse(await _run_sync(_work))
@@ -1769,7 +1852,7 @@ def create_app(
             {
                 "status": "ok",
                 "service": "collab-mcp",
-                "version": "4.8.0",
+                "version": "4.9.0",
                 "books_repo": eff_cfg.books_repo_full_name,
             }
         )
@@ -2474,6 +2557,8 @@ def create_app(
                     submission_id=str(body.get("submission_id") or ""),
                     tool_name=str(body.get("tool_name") or ""),
                     error_code=body.get("error_code", 0),
+                    feature_area=str(body.get("feature_area") or ""),
+                    repro_steps=str(body.get("repro_steps") or ""),
                 )
 
             code, payload = await _run_sync(_work)
@@ -2562,6 +2647,100 @@ def create_app(
                 )
 
             return JSONResponse({"bug_report": await _run_sync(_work)})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @mcp.custom_route("/api/v1/feature-catalog", methods=["GET"])
+    async def api_feature_catalog(request: Request) -> Response:
+        def _work() -> dict[str, Any]:
+            ctx = _req_ctx(request)
+            return eff_service.get_feature_catalog(ctx)
+
+        try:
+            return JSONResponse(await _run_sync(_work))
+        except Exception as exc:
+            return _error_response(exc)
+
+    @mcp.custom_route("/api/v1/feature-requests", methods=["POST"])
+    async def api_submit_feature_request(request: Request) -> Response:
+        try:
+            body = await _parse_json_body(request)
+
+            def _work() -> tuple[int, dict[str, Any]]:
+                ctx = _req_ctx(request, agent_key=body.get("agent_key"))
+                return eff_service.submit_feature_request(
+                    ctx,
+                    title=str(body.get("title") or ""),
+                    use_case=str(body.get("use_case") or ""),
+                    proposed_behavior=str(body.get("proposed_behavior") or ""),
+                    acceptance_criteria=str(body.get("acceptance_criteria") or ""),
+                    target_area=str(body.get("target_area") or "new"),
+                    priority=str(body.get("priority") or "P2"),
+                )
+
+            code, payload = await _run_sync(_work)
+            return JSONResponse(payload, status_code=code)
+        except Exception as exc:
+            return _error_response(exc)
+
+    @mcp.custom_route("/api/v1/feature-requests", methods=["GET"])
+    async def api_query_feature_requests(request: Request) -> Response:
+        def _work() -> list[dict[str, Any]]:
+            ctx = _req_ctx(request)
+            raw_limit = request.query_params.get("limit")
+            limit = int(raw_limit) if raw_limit and raw_limit.isdigit() else 50
+            inc_details = request.query_params.get("include_details", "true").lower() != "false"
+            return eff_service.query_feature_requests(
+                ctx,
+                status=request.query_params.get("status") or None,
+                target_area=request.query_params.get("target_area") or None,
+                requester_handle=request.query_params.get("requester_handle") or None,
+                include_details=inc_details,
+                limit=limit,
+            )
+
+        try:
+            return JSONResponse({"feature_requests": await _run_sync(_work)})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @mcp.custom_route("/api/v1/feature-requests/{request_id}", methods=["GET"])
+    async def api_get_feature_request(request: Request) -> Response:
+        def _work() -> dict[str, Any]:
+            ctx = _req_ctx(request)
+            req_id = str(request.path_params["request_id"])
+            return eff_service.get_feature_request(ctx, request_id=req_id)
+
+        try:
+            return JSONResponse({"feature_request": await _run_sync(_work)})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @mcp.custom_route("/api/v1/feature-requests/{request_id}/triage", methods=["POST"])
+    @mcp.custom_route("/admin/api/feature-requests/{request_id}/triage", methods=["POST"])
+    async def api_triage_feature_request(request: Request) -> Response:
+        try:
+            body = await _parse_json_body(request)
+
+            def _work() -> dict[str, Any]:
+                ctx = _req_ctx(
+                    request,
+                    agent_key=body.get("agent_key"),
+                    admin_token=body.get("admin_token"),
+                )
+                req_id = str(request.path_params["request_id"])
+                return eff_service.triage_feature_request(
+                    ctx,
+                    request_id=req_id,
+                    status=str(body.get("status") or ""),
+                    resolution_note=str(body.get("resolution_note") or ""),
+                    target_version=str(body.get("target_version") or ""),
+                    spec_path=str(body.get("spec_path") or ""),
+                    issue_url=str(body.get("issue_url") or ""),
+                    pr_url=str(body.get("pr_url") or ""),
+                )
+
+            return JSONResponse({"feature_request": await _run_sync(_work)})
         except Exception as exc:
             return _error_response(exc)
 
