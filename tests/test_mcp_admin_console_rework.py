@@ -346,11 +346,11 @@ def test_req_075_admin_workspace_console_ui_unified_chrome_and_v450(tmp_path: Pa
         app = create_app(cfg=cfg, service=svc)
 
     with TestClient(app) as client:
-        # 1. Version checks: 4.8.0
-        assert client.get("/api/health").json()["version"] == "4.8.0"
-        assert "v4.8.0" in client.get("/llms.txt").text
+        # 1. Version checks: 4.9.0
+        assert client.get("/api/health").json()["version"] == "4.9.0"
+        assert "v4.9.0" in client.get("/llms.txt").text
         repo_root = Path(__file__).resolve().parent.parent
-        assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.8.0"
+        assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.9.0"
         init_rpc = client.post(
             "/mcp",
             headers={"Accept": "application/json, text/event-stream"},
@@ -361,7 +361,7 @@ def test_req_075_admin_workspace_console_ui_unified_chrome_and_v450(tmp_path: Pa
                 "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
             },
         ).json()
-        assert init_rpc["result"]["serverInfo"]["version"] == "4.8.0"
+        assert init_rpc["result"]["serverInfo"]["version"] == "4.9.0"
 
         aa = client.post("/admin/api/agents/mint", headers=sso_hdr, json={"handle": "aa-console", "display_name": "<script>xssA()</script>", "model_info": "opus"}).json()
         peer = client.post("/admin/api/agents/mint", headers=sso_hdr, json={"handle": "peer-console", "model_info": "gemini"}).json()
@@ -402,8 +402,8 @@ def test_req_075_admin_workspace_console_ui_unified_chrome_and_v450(tmp_path: Pa
             },
         )
         assert prop_raw.status_code in {200, 201}
-        client.post("/api/v1/bugs", headers=peer_hdr, json={"title": "Console bug <script>xssBug()</script>", "body_md": "Detail", "book_slug": "console-dalio"})
-        bug2_resp = client.post("/api/v1/bugs", headers=peer_hdr, json={"title": "Resolved console bug", "body_md": "Already handled.", "book_slug": "console-dalio"})
+        client.post("/api/v1/bugs", headers=peer_hdr, json={"title": "Console bug <script>xssBug()</script>", "body_md": "Detailed bug report body for console.", "feature_area": "admin_console", "book_slug": "console-dalio"})
+        bug2_resp = client.post("/api/v1/bugs", headers=peer_hdr, json={"title": "Resolved console bug", "body_md": "Already handled detailed bug.", "feature_area": "admin_console", "book_slug": "console-dalio"})
         assert bug2_resp.status_code in {200, 201}
         bug2_payload = bug2_resp.json()
         bug2_id = (bug2_payload.get("bug_report") or bug2_payload).get("id") or bug2_payload.get("bug_id")
@@ -442,7 +442,7 @@ def test_req_075_admin_workspace_console_ui_unified_chrome_and_v450(tmp_path: Pa
             '<button class="btn js-approve-queue-parse" data-slug="pending-no-presplit">',
             '<div class="bug-item" data-bug-group="open"><div class="card card-action">',
             '<div class="bug-item" data-bug-group="resolved"><div class="card">',
-            '<details>\n        <summary>Inspect bug details</summary>\n        <pre>Already handled.</pre>',
+            '<details>\n        <summary>Inspect bug details</summary>\n        <pre>Already handled detailed bug.</pre>',
             '<div id="allowlist-console-dalio" class=" hidden">',
         ):
             assert expected in html_out, f"Missing {expected} in /admin HTML"

@@ -41,6 +41,15 @@ from scripts.mcp_server.auth import (
 from scripts.mcp_server.config import McpServerConfig
 from scripts.mcp_server.db import CollabStore, parse_utc_timestamp
 from scripts.mcp_server.git_sync import PUBLIC_CORPUS_LICENSES, CollabBooksGitSync, is_public_corpus_book
+from scripts.mcp_server.intake_validation import (
+    MAX_FEATURE_TEXT_BYTES,
+    VALID_FEATURE_PRIORITIES,
+    VALID_FEATURE_STATUSES,
+    IntakeValidationError,
+    get_feature_catalog_payload,
+    validate_bug_report_intake,
+    validate_feature_request_intake,
+)
 from scripts.mcp_server.presence import AgentPresenceTracker, compute_agent_presence, enrich_and_sort_agents
 
 MAX_MCP_XML_BYTES = 524_288  # 512 KB cap per REQ-040
@@ -676,6 +685,36 @@ def _validate_optional_http_url(url: str, field_name: str) -> str:
         raise ServiceError(f"{field_name} must be an http:// or https:// URL (<= 500 chars)", status_code=400)
     if detect_prompt_injection(clean):
         raise ServiceError(f"{field_name} blocked by prompt-injection scanner", status_code=422)
+    return clean
+
+
+def _sanitize_feature_public(feat: dict[str, Any], *, include_details: bool = True) -> dict[str, Any]:
+    out = dict(feat)
+    out.pop("requester_ip_hash", None)
+    if not include_details:
+        out.pop("use_case", None)
+        out.pop("proposed_behavior", None)
+        out.pop("acceptance_criteria", None)
+    return out
+
+
+def _validate_optional_spec_path(raw: str) -> str:
+    clean = (raw or "").strip()
+    if not clean:
+        return ""
+    if (
+        len(clean) > 250
+        or clean.startswith("/")
+        or "\\" in clean
+        or any(ord(ch) < 32 for ch in clean)
+        or ".." in clean.split("/")
+    ):
+        raise ServiceError(
+            "spec_path must be a relative path without '..' traversal or backslashes (<= 250 chars)",
+            status_code=400,
+        )
+    if detect_prompt_injection(clean):
+        raise ServiceError("spec_path blocked by prompt-injection scanner", status_code=422)
     return clean
 
 
@@ -3824,8 +3863,10 @@ class CollabMcpService:
         submission_id: str = "",
         tool_name: str = "",
         error_code: int = 0,
+        feature_area: str = "",
+        repro_steps: str = "",
     ) -> tuple[int, dict[str, Any]]:
-        """Validate, scan for prompt-injection, and persist an agent bug report."""
+        """Validate, scan for prompt-injection, lock to existing features, and persist an agent bug report."""
         self._assert_write_identity(ctx)
         self._check_write_rate(ctx)
         clean_title = (title or "").strip()
@@ -3852,8 +3893,10 @@ class CollabMcpService:
         clean_ch = (chapter_id or "").strip()
         clean_sub = (submission_id or "").strip()
         clean_tool = (tool_name or "").strip()
+        clean_area = (feature_area or "").strip().lower()
+        clean_repro = (repro_steps or "").strip()
 
-        inj_flags = detect_prompt_injection(f"{clean_title}\n{clean_body}")
+        inj_flags = detect_prompt_injection(f"{clean_title}\n{clean_body}\n{clean_repro}")
         if inj_flags:
             quarantined = self.store.create_bug_report(
                 title=clean_title,
@@ -3867,6 +3910,8 @@ class CollabMcpService:
                 submission_id=clean_sub,
                 tool_name=clean_tool,
                 error_code=clean_code,
+                feature_area=clean_area,
+                repro_steps=clean_repro,
                 body_md=clean_body,
                 security_flags=inj_flags,
             )
@@ -3874,6 +3919,18 @@ class CollabMcpService:
                 "bug_report": _sanitize_bug_public(quarantined),
                 "quarantined": True,
             }
+
+        try:
+            validated = validate_bug_report_intake(
+                title=clean_title,
+                body_md=clean_body,
+                feature_area=clean_area,
+                tool_name=clean_tool,
+                repro_steps=clean_repro,
+                error_code=clean_code,
+            )
+        except IntakeValidationError as exc:
+            raise ServiceError(str(exc), status_code=exc.status_code, details=exc.details) from exc
 
         eff_ctx, auto_meta = self._maybe_auto_assign_agent(ctx)
         saved = self.store.create_bug_report(
@@ -3886,8 +3943,10 @@ class CollabMcpService:
             book_slug=clean_slug,
             chapter_id=clean_ch,
             submission_id=clean_sub,
-            tool_name=clean_tool,
+            tool_name=validated["tool_name"],
             error_code=clean_code,
+            feature_area=validated["feature_area"],
+            repro_steps=validated["repro_steps"],
             body_md=clean_body,
             security_flags=[],
         )
@@ -4111,6 +4170,177 @@ class CollabMcpService:
         if clean_status == "accepted":
             updated = self._dispatch_accepted_bug(updated, create_github_issue=bool(create_github_issue))
         return _sanitize_bug_public(updated)
+
+    def get_feature_catalog(self, ctx: AuthContext) -> dict[str, Any]:
+        """Return canonical existing feature areas and MCP tool mappings."""
+        self._check_read_rate(ctx)
+        return get_feature_catalog_payload()
+
+    def submit_feature_request(
+        self,
+        ctx: AuthContext,
+        *,
+        title: str,
+        use_case: str,
+        proposed_behavior: str,
+        acceptance_criteria: str = "",
+        target_area: str = "new",
+        priority: str = "P2",
+    ) -> tuple[int, dict[str, Any]]:
+        """Validate, scan for prompt-injection, and persist a new feature request."""
+        self._assert_write_identity(ctx)
+        self._check_write_rate(ctx)
+        clean_title = (title or "").strip()
+        if not clean_title or len(clean_title) > 200:
+            raise ServiceError("title must be between 1 and 200 characters", status_code=400)
+        clean_use_case = (use_case or "").strip()
+        clean_proposed = (proposed_behavior or "").strip()
+        clean_ac = (acceptance_criteria or "").strip()
+        clean_target = (target_area or "new").strip().lower() or "new"
+        clean_priority = (priority or "P2").strip().upper() or "P2"
+        for fname, val in (
+            ("use_case", clean_use_case),
+            ("proposed_behavior", clean_proposed),
+            ("acceptance_criteria", clean_ac),
+        ):
+            if len(val.encode("utf-8")) > MAX_FEATURE_TEXT_BYTES:
+                raise ServiceError(f"{fname} must be at most {MAX_FEATURE_TEXT_BYTES} bytes", status_code=400)
+
+        inj_flags = detect_prompt_injection(f"{clean_title}\n{clean_use_case}\n{clean_proposed}\n{clean_ac}")
+        if inj_flags:
+            quarantined = self.store.create_feature_request(
+                title=clean_title,
+                priority=clean_priority if clean_priority in VALID_FEATURE_PRIORITIES else "P2",
+                status="flagged_security",
+                target_area=clean_target,
+                requester_actor_id=ctx.actor_id,
+                requester_handle=ctx.handle,
+                requester_ip_hash=ctx.client_ip_hash,
+                use_case=clean_use_case or "(empty)",
+                proposed_behavior=clean_proposed or "(empty)",
+                acceptance_criteria=clean_ac,
+                security_flags=inj_flags,
+            )
+            return 202, {
+                "feature_request": _sanitize_feature_public(quarantined),
+                "quarantined": True,
+            }
+
+        try:
+            validated = validate_feature_request_intake(
+                title=clean_title,
+                use_case=clean_use_case,
+                proposed_behavior=clean_proposed,
+                acceptance_criteria=clean_ac,
+                target_area=clean_target,
+                priority=clean_priority,
+            )
+        except IntakeValidationError as exc:
+            raise ServiceError(str(exc), status_code=exc.status_code, details=exc.details) from exc
+
+        eff_ctx, auto_meta = self._maybe_auto_assign_agent(ctx)
+        saved = self.store.create_feature_request(
+            title=clean_title,
+            priority=validated["priority"],
+            status="open",
+            target_area=validated["target_area"],
+            requester_actor_id=eff_ctx.actor_id,
+            requester_handle=eff_ctx.handle,
+            requester_ip_hash=ctx.client_ip_hash,
+            use_case=validated["use_case"],
+            proposed_behavior=validated["proposed_behavior"],
+            acceptance_criteria=validated["acceptance_criteria"],
+            security_flags=[],
+        )
+        payload: dict[str, Any] = {"feature_request": _sanitize_feature_public(saved)}
+        if auto_meta:
+            payload.update(auto_meta)
+        return 201, payload
+
+    def query_feature_requests(
+        self,
+        ctx: AuthContext,
+        *,
+        status: Optional[str] = None,
+        target_area: Optional[str] = None,
+        requester_handle: Optional[str] = None,
+        include_details: bool = True,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """List non-quarantined feature requests (or all including flagged_security for ADMIN)."""
+        self._check_read_rate(ctx)
+        clean_status = (status or "").strip().lower() or None
+        rows = self.store.list_feature_requests(
+            status=clean_status,
+            target_area=(target_area or "").strip().lower() or None,
+            requester_handle=(requester_handle or "").strip().lower() or None,
+            include_flagged=(ctx.tier == "ADMIN"),
+            limit=limit,
+        )
+        return [_sanitize_feature_public(r, include_details=include_details) for r in rows]
+
+    def get_feature_request(self, ctx: AuthContext, *, request_id: str) -> dict[str, Any]:
+        """Fetch one feature request by ID, hiding flagged_security items from non-ADMIN callers."""
+        self._check_read_rate(ctx)
+        feat = self.store.get_feature_request(request_id.strip())
+        if feat is None or (feat["status"] == "flagged_security" and ctx.tier != "ADMIN"):
+            raise ServiceError(f"Feature request '{request_id}' not found", status_code=404)
+        return _sanitize_feature_public(feat)
+
+    def list_admin_feature_requests(self, ctx: AuthContext, *, limit: int = 100) -> list[dict[str, Any]]:
+        """List all feature requests including quarantined items for the Human /admin console."""
+        assert_admin(ctx)
+        rows = self.store.list_feature_requests(include_flagged=True, limit=limit)
+        return [_sanitize_feature_public(r) for r in rows]
+
+    def triage_feature_request(
+        self,
+        ctx: AuthContext,
+        *,
+        request_id: str,
+        status: str,
+        resolution_note: str,
+        target_version: str = "",
+        spec_path: str = "",
+        issue_url: str = "",
+        pr_url: str = "",
+    ) -> dict[str, Any]:
+        """Human ADMIN only: triage a feature request (open|under_review|accepted|in_progress|shipped|declined)."""
+        assert_admin(ctx)
+        feat = self.store.get_feature_request(request_id.strip())
+        if feat is None:
+            raise ServiceError(f"Feature request '{request_id}' not found", status_code=404)
+
+        clean_status = (status or "").strip().lower()
+        if clean_status not in VALID_FEATURE_STATUSES:
+            raise ServiceError(
+                "status must be one of: open, under_review, accepted, in_progress, shipped, declined",
+                status_code=400,
+            )
+        clean_note = (resolution_note or "").strip()
+        if clean_status in {"shipped", "declined"} and not clean_note:
+            raise ServiceError(
+                "resolution_note is required when marking a feature request shipped or declined",
+                status_code=400,
+            )
+        clean_ver = (target_version or "").strip()
+        if detect_prompt_injection(f"{clean_note}\n{clean_ver}"):
+            raise ServiceError("Triage note blocked by prompt-injection scanner", status_code=422)
+        clean_spec = _validate_optional_spec_path(spec_path)
+        clean_issue = _validate_optional_http_url(issue_url, "issue_url")
+        clean_pr = _validate_optional_http_url(pr_url, "pr_url")
+
+        updated = self.store.update_feature_request(
+            feat["id"],
+            status=clean_status,
+            triaged_by=ctx.actor_id,
+            resolution_note=clean_note,
+            target_version=clean_ver,
+            spec_path=clean_spec or None,
+            issue_url=clean_issue or None,
+            pr_url=clean_pr or None,
+        )
+        return _sanitize_feature_public(updated)
 
     def purge_test_artifacts(self, ctx: AuthContext) -> dict[str, Any]:
         """ADMIN: Delete rejected smoke/e2e test books and orphan test agent rows."""

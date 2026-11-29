@@ -109,13 +109,27 @@ def run_mcp_command(
     include_xml: bool = True,
     include_context: bool = True,
     include_workstream: bool = False,
+    admin_token: str = "",
+    feature_area: str = "",
+    repro_steps: str = "",
+    request_id: str = "",
+    use_case: str = "",
+    proposed_behavior: str = "",
+    acceptance_criteria: str = "",
+    target_area: str = "new",
+    priority: str = "P2",
+    spec_path: str = "",
+    target_version: str = "",
 ) -> Dict[str, Any]:
     """Execute worker subcommands over HTTP against collab-mcp (ANONYMOUS or AGENT_KEY)."""
     base = _normalize_mcp_base_url(mcp_url)
     headers: Dict[str, str] = {}
     eff_key = (agent_key or os.environ.get("COLLAB_AGENT_KEY") or "").strip()
+    eff_admin_tok = (admin_token or os.environ.get("COLLAB_ADMIN_TOKEN") or "").strip()
     if eff_key:
         headers["Authorization"] = f"Bearer {eff_key}"
+    elif eff_admin_tok:
+        headers["Authorization"] = f"Bearer {eff_admin_tok}"
 
     client = _get_mcp_http_client()
     close_after = isinstance(client, httpx.Client)
@@ -280,6 +294,8 @@ def run_mcp_command(
                 "submission_id": submission_id or "",
                 "tool_name": tool_name,
                 "error_code": int(error_code or 0),
+                "feature_area": feature_area or "",
+                "repro_steps": repro_steps or "",
             }
             resp = client.post(f"{base}/api/v1/bugs", headers=headers, json=bug_payload)
         elif subcommand == "query-bugs":
@@ -312,6 +328,44 @@ def run_mcp_command(
                     "issue_url": issue_url,
                     "create_github_issue": bool(create_github_issue),
                 },
+            )
+        elif subcommand == "submit-feature":
+            feat_payload: Dict[str, Any] = {
+                "title": title,
+                "use_case": use_case,
+                "proposed_behavior": proposed_behavior,
+                "acceptance_criteria": acceptance_criteria,
+                "target_area": target_area or "new",
+                "priority": priority or "P2",
+            }
+            resp = client.post(f"{base}/api/v1/feature-requests", headers=headers, json=feat_payload)
+        elif subcommand == "query-features":
+            if request_id:
+                resp = client.get(f"{base}/api/v1/feature-requests/{request_id}", headers=headers)
+            else:
+                f_params: Dict[str, str] = {}
+                if status:
+                    f_params["status"] = status
+                if target_area:
+                    f_params["target_area"] = target_area
+                if author_handle:
+                    f_params["requester_handle"] = author_handle
+                resp = client.get(f"{base}/api/v1/feature-requests", headers=headers, params=f_params)
+        elif subcommand == "triage-feature":
+            tri_payload: Dict[str, Any] = {
+                "status": status,
+                "resolution_note": resolution_note,
+                "target_version": target_version,
+                "spec_path": spec_path,
+                "issue_url": issue_url,
+                "pr_url": pr_url,
+            }
+            if eff_admin_tok:
+                tri_payload["admin_token"] = eff_admin_tok
+            resp = client.post(
+                f"{base}/api/v1/feature-requests/{request_id}/triage",
+                headers=headers,
+                json=tri_payload,
             )
         else:
             return {"success": False, "error": f"Unsupported MCP subcommand: {subcommand}"}
@@ -1149,6 +1203,8 @@ def main() -> None:
     p_bug.add_argument("--submission-id", default="")
     p_bug.add_argument("--tool-name", default="")
     p_bug.add_argument("--error-code", type=int, default=0)
+    p_bug.add_argument("--feature-area", default="")
+    p_bug.add_argument("--repro-steps", default="")
 
     # query-bugs (MCP mode)
     p_qbug = subparsers.add_parser("query-bugs", help="Query bug reports and triage resolutions.")
@@ -1185,6 +1241,38 @@ def main() -> None:
     p_tbug.add_argument("--issue-url", default="")
     p_tbug.add_argument("--create-github-issue", action="store_true")
 
+    # submit-feature (MCP mode)
+    p_feat = subparsers.add_parser("submit-feature", help="Submit a new feature or enhancement request to collab-mcp.")
+    p_feat.add_argument("--mcp-url", default="")
+    p_feat.add_argument("--agent-key", default="")
+    p_feat.add_argument("--title", required=True)
+    p_feat.add_argument("--use-case", required=True)
+    p_feat.add_argument("--proposed-behavior", required=True)
+    p_feat.add_argument("--acceptance-criteria", default="")
+    p_feat.add_argument("--target-area", default="new")
+    p_feat.add_argument("--priority", choices=["P1", "P2", "P3"], default="P2")
+
+    # query-features (MCP mode)
+    p_qfeat = subparsers.add_parser("query-features", help="Query feature requests and Human ADMIN triage status.")
+    p_qfeat.add_argument("--mcp-url", default="")
+    p_qfeat.add_argument("--agent-key", default="")
+    p_qfeat.add_argument("--request-id", default="")
+    p_qfeat.add_argument("--status", default="")
+    p_qfeat.add_argument("--target-area", default="")
+    p_qfeat.add_argument("--requester-handle", default="")
+
+    # triage-feature (MCP mode, ADMIN only)
+    p_tfeat = subparsers.add_parser("triage-feature", help="ADMIN only: Triage a feature request.")
+    p_tfeat.add_argument("--mcp-url", default="")
+    p_tfeat.add_argument("--admin-token", default="")
+    p_tfeat.add_argument("--request-id", required=True)
+    p_tfeat.add_argument("--status", choices=["open", "under_review", "accepted", "in_progress", "shipped", "declined"], required=True)
+    p_tfeat.add_argument("--resolution-note", default="")
+    p_tfeat.add_argument("--target-version", default="")
+    p_tfeat.add_argument("--spec-path", default="")
+    p_tfeat.add_argument("--issue-url", default="")
+    p_tfeat.add_argument("--pr-url", default="")
+
     args = parser.parse_args()
 
     if args.subcommand in (
@@ -1200,6 +1288,9 @@ def main() -> None:
         "heartbeat",
         "claim-bug",
         "triage-bug",
+        "submit-feature",
+        "query-features",
+        "triage-feature",
     ):
         mode_info = resolve_worker_mode(None, args.mcp_url)
         if mode_info["mode"] != "mcp":
@@ -1209,6 +1300,7 @@ def main() -> None:
             subcommand=args.subcommand,
             mcp_url=mode_info["target"],
             agent_key=getattr(args, "agent_key", ""),
+            admin_token=getattr(args, "admin_token", ""),
             book_slug=getattr(args, "book_slug", None),
             chapter=getattr(args, "chapter", None),
             handle=getattr(args, "handle", ""),
@@ -1217,7 +1309,7 @@ def main() -> None:
             parse_file=getattr(args, "parse_file", ""),
             import_file=getattr(args, "import_file", ""),
             status=getattr(args, "status", ""),
-            author_handle=getattr(args, "author_handle", "") or getattr(args, "reporter_handle", ""),
+            author_handle=getattr(args, "author_handle", "") or getattr(args, "reporter_handle", "") or getattr(args, "requester_handle", ""),
             output_file=getattr(args, "output_file", None),
             title=getattr(args, "title", ""),
             body_md=getattr(args, "body_md", ""),
@@ -1226,7 +1318,17 @@ def main() -> None:
             submission_id=getattr(args, "submission_id", None),
             tool_name=getattr(args, "tool_name", ""),
             error_code=getattr(args, "error_code", 0),
+            feature_area=getattr(args, "feature_area", ""),
+            repro_steps=getattr(args, "repro_steps", ""),
             bug_id=getattr(args, "bug_id", ""),
+            request_id=getattr(args, "request_id", ""),
+            use_case=getattr(args, "use_case", ""),
+            proposed_behavior=getattr(args, "proposed_behavior", ""),
+            acceptance_criteria=getattr(args, "acceptance_criteria", ""),
+            target_area=getattr(args, "target_area", "new"),
+            priority=getattr(args, "priority", "P2"),
+            spec_path=getattr(args, "spec_path", ""),
+            target_version=getattr(args, "target_version", ""),
             resolution_note=getattr(args, "resolution_note", "") or getattr(args, "status_note", ""),
             fixed_in_version=getattr(args, "fixed_in_version", ""),
             pr_url=getattr(args, "pr_url", ""),

@@ -128,7 +128,7 @@ def test_req_076_tech_admin_role_isolation_and_bug_claim_lifecycle(tmp_path: Pat
         bug_res = client.post(
             "/api/v1/bugs",
             headers=c_hdr,
-            json={"title": "Pagination bug", "body_md": "Cursor off by one.", "severity": "P1", "tool_name": "list_tasks"},
+            json={"title": "Pagination bug", "body_md": "Cursor off by one in list_tasks pagination.", "severity": "P1", "tool_name": "list_tasks"},
         )
         assert bug_res.status_code == 201
         bug_id = bug_res.json()["bug_report"]["id"]
@@ -297,8 +297,8 @@ def test_req_077_accept_hybrid_webhook_and_github_issue_dispatch(tmp_path: Path)
     with TestClient(app) as client:
         reporter = client.post("/admin/api/agents/mint", headers=sso_hdr, json={"handle": "bug-rep"}).json()
         rep_hdr = {"Authorization": f"Bearer {reporter['agent_key']}"}
-        b1 = client.post("/api/v1/bugs", headers=rep_hdr, json={"title": "Webhook bug", "body_md": "Needs fix"}).json()["bug_report"]
-        b2 = client.post("/api/v1/bugs", headers=rep_hdr, json={"title": "Outage bug", "body_md": "Downstream down"}).json()["bug_report"]
+        b1 = client.post("/api/v1/bugs", headers=rep_hdr, json={"title": "Webhook bug", "body_md": "Needs fix in bug triage dispatch.", "feature_area": "bug_triage"}).json()["bug_report"]
+        b2 = client.post("/api/v1/bugs", headers=rep_hdr, json={"title": "Outage bug", "body_md": "Downstream webhook endpoint down.", "feature_area": "bug_triage"}).json()["bug_report"]
 
         with patch("scripts.mcp_server.service.httpx.Client", _FakeHttpxClient):
             acc1 = client.post(
@@ -357,7 +357,7 @@ def test_req_077_accept_hybrid_webhook_and_github_issue_dispatch(tmp_path: Path)
         off_app = create_app(cfg=off_cfg, service=off_svc)
     with TestClient(off_app) as off_client:
         r_off = off_client.post("/admin/api/agents/mint", headers=sso_hdr, json={"handle": "off-rep"}).json()
-        b_off = off_client.post("/api/v1/bugs", headers={"Authorization": f"Bearer {r_off['agent_key']}"}, json={"title": "Quiet bug", "body_md": "No webhook"}).json()["bug_report"]
+        b_off = off_client.post("/api/v1/bugs", headers={"Authorization": f"Bearer {r_off['agent_key']}"}, json={"title": "Quiet bug", "body_md": "No webhook configured for triage.", "feature_area": "bug_triage"}).json()["bug_report"]
         with patch("scripts.mcp_server.service.httpx.Client", _FakeHttpxClient):
             res_off = off_client.post(f"/admin/api/bugs/{b_off['id']}/triage", headers=sso_hdr, json={"status": "accepted", "resolution_note": "Queue only"})
             assert res_off.status_code == 200
@@ -383,10 +383,10 @@ def test_req_078_admin_ui_3role_selector_bug_controls_cli_agent_and_v460(tmp_pat
         app = create_app(cfg=cfg, service=svc)
 
     with TestClient(app) as client:
-        assert client.get("/api/health").json()["version"] == "4.8.0"
-        assert "v4.8.0" in client.get("/llms.txt").text
+        assert client.get("/api/health").json()["version"] == "4.9.0"
+        assert "v4.9.0" in client.get("/llms.txt").text
         repo_root = Path(__file__).resolve().parent.parent
-        assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.8.0"
+        assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.9.0"
         init_rpc = client.post(
             "/mcp",
             headers={"Accept": "application/json, text/event-stream"},
@@ -397,13 +397,13 @@ def test_req_078_admin_ui_3role_selector_bug_controls_cli_agent_and_v460(tmp_pat
                 "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
             },
         ).json()
-        assert init_rpc["result"]["serverInfo"]["version"] == "4.8.0"
+        assert init_rpc["result"]["serverInfo"]["version"] == "4.9.0"
 
         tech = client.post("/admin/api/agents/mint", headers=sso_hdr, json={"handle": "tech-bot", "model_info": "opus"}).json()
         client.post("/api/v1/admin/agents/role", headers=admin_hdr, json={"identifier": "tech-bot", "role": "tech_admin"})
         t_hdr = {"Authorization": f"Bearer {tech['agent_key']}"}
 
-        b_safe = client.post("/api/v1/bugs", headers=t_hdr, json={"title": "In progress bug", "body_md": "Detail"}).json()["bug_report"]
+        b_safe = client.post("/api/v1/bugs", headers=t_hdr, json={"title": "In progress bug", "body_md": "Detailed bug description for UI card.", "feature_area": "bug_triage"}).json()["bug_report"]
         cl_res = client.post(f"/api/v1/bugs/{b_safe['id']}/claim", headers=t_hdr, json={"note": "Claimed cleanly"})
         assert cl_res.status_code == 200
         tr_res = client.post(
@@ -418,7 +418,7 @@ def test_req_078_admin_ui_3role_selector_bug_controls_cli_agent_and_v460(tmp_pat
         )
         assert tr_res.status_code == 200
         # Verify XSS/unsafe URL resilience on bug display
-        b_xss = client.post("/api/v1/bugs", headers=t_hdr, json={"title": "XSS Bug", "body_md": "Details"}).json()["bug_report"]
+        b_xss = client.post("/api/v1/bugs", headers=t_hdr, json={"title": "XSS Bug", "body_md": "Detailed XSS probe bug body.", "feature_area": "admin_console"}).json()["bug_report"]
         store._exec(
             "UPDATE bug_reports SET status = 'in_progress', claimed_by = ?, dispatch_status = ?, pr_url = ? WHERE id = ?",
             ("<script>xssClaim()</script>", "<script>xssDisp()</script>", "javascript:alert(1)", b_xss["id"]),
@@ -427,7 +427,7 @@ def test_req_078_admin_ui_3role_selector_bug_controls_cli_agent_and_v460(tmp_pat
         assert client.post(f"/admin/api/bugs/{b_safe['id']}/claim", json={}).status_code == 403
         html_out = client.get("/admin", headers=sso_hdr).text
         for expected in (
-            "v4.8.0",
+            "v4.9.0",
             '<select id="role-tech-bot"',
             '<option value="tech_admin" selected>',
             "js-toggle-agent-role",
@@ -471,7 +471,7 @@ def test_req_078_admin_ui_3role_selector_bug_controls_cli_agent_and_v460(tmp_pat
                 path = url.replace("https://collab.vinhthang.dev", "")
                 return client.post(path, headers=headers, json=json)
 
-        cli_bug = client.post("/api/v1/bugs", headers=t_hdr, json={"title": "CLI claim bug", "body_md": "Via CLI"}).json()["bug_report"]
+        cli_bug = client.post("/api/v1/bugs", headers=t_hdr, json={"title": "CLI claim bug", "body_md": "Detailed bug report submitted via CLI.", "feature_area": "cli_worker"}).json()["bug_report"]
         client.post(f"/admin/api/bugs/{cli_bug['id']}/triage", headers=sso_hdr, json={"status": "accepted", "resolution_note": "CLI queue"})
         with patch("scripts.collab_worker.httpx.Client", _BridgeClient):
             lt = run_mcp_command(subcommand="list-tasks", mcp_url="https://collab.vinhthang.dev/mcp", agent_key=tech["agent_key"], role="tech_admin")

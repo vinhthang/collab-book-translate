@@ -14,6 +14,7 @@ STATUS_BADGE_CLASS = {
     "pending_review": "badge-warn",
     "pending_admin_approval": "badge-warn",
     "open": "badge-warn",
+    "under_review": "badge-warn",
     "flagged_security": "badge-danger",
     "escalated_to_admin": "badge-danger",
     "seed_failed": "badge-danger",
@@ -29,6 +30,7 @@ STATUS_BADGE_CLASS = {
     "accepted": "badge-ok",
     "completed": "badge-ok",
     "fixed": "badge-ok",
+    "shipped": "badge-ok",
     "published": "badge-ok",
 }
 
@@ -307,7 +309,7 @@ function showKeyBanner(title, data) {
 }
 
 function switchTab(tabName) {
-  const valid = ['overview', 'books', 'submissions', 'bugs', 'agents'];
+  const valid = ['overview', 'books', 'submissions', 'bugs', 'features', 'agents'];
   const clean = valid.includes(tabName) ? tabName : 'overview';
   document.querySelectorAll('.tab-panel').forEach(p => {
     p.classList.toggle('hidden', p.id !== 'tab-' + clean);
@@ -551,6 +553,25 @@ document.querySelectorAll('.js-bug-chip').forEach(chip => {
   });
 });
 applyBugFilters();
+
+let activeFeatureFilter = 'open';
+function applyFeatureFilters() {
+  document.querySelectorAll('.feature-item').forEach(el => {
+    const grp = el.dataset.featureGroup || 'open';
+    let show = true;
+    if (activeFeatureFilter === 'open') show = grp === 'open';
+    else if (activeFeatureFilter === 'resolved') show = grp === 'resolved';
+    el.classList.toggle('hidden', !show);
+  });
+}
+document.querySelectorAll('.js-feature-chip').forEach(chip => {
+  chip.addEventListener('click', () => {
+    activeFeatureFilter = chip.dataset.filter || 'open';
+    document.querySelectorAll('.js-feature-chip').forEach(c => c.classList.toggle('active', c === chip));
+    applyFeatureFilters();
+  });
+});
+applyFeatureFilters();
 
 // Agents filter, mint, live presence polling, & delegated actions
 let activeAgentFilter = 'all';
@@ -1071,6 +1092,34 @@ document.querySelectorAll('.js-triage-bug').forEach(btn => {
     }
   });
 });
+
+document.querySelectorAll('.js-triage-feature').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const reqId = btn.dataset.featureId;
+    const status = btn.dataset.status;
+    const noteEl = document.getElementById('feat-note-' + reqId);
+    const specEl = document.getElementById('feat-spec-' + reqId);
+    const verEl = document.getElementById('feat-ver-' + reqId);
+    const prEl = document.getElementById('feat-pr-' + reqId);
+    const msg = document.getElementById('feat-msg-' + reqId);
+    const note = noteEl ? noteEl.value.trim() : '';
+    const specPath = specEl ? specEl.value.trim() : '';
+    const targetVer = verEl ? verEl.value.trim() : '';
+    const prUrl = prEl ? prEl.value.trim() : '';
+    btn.disabled = true;
+    const out = await postJson(
+      '/admin/api/feature-requests/' + encodeURIComponent(reqId) + '/triage',
+      { status, resolution_note: note, spec_path: specPath, target_version: targetVer, pr_url: prUrl },
+      msg,
+      'Updating feature request...'
+    );
+    btn.disabled = false;
+    if (out.ok) {
+      if (msg) { msg.style.color = 'var(--ok-fg)'; msg.textContent = 'Updated feature status: ' + out.data.feature_request.status + '. Reloading...'; }
+      setTimeout(() => location.reload(), 700);
+    }
+  });
+});
 """
 
 
@@ -1274,6 +1323,8 @@ def _render_admin_bug_card(bug: dict[str, Any]) -> str:
         if int(bug.get("error_code") or 0) > 0:
             tool_s += f" ({int(bug['error_code'])})"
         meta_parts.append(tool_s)
+    if bug.get("feature_area"):
+        meta_parts.append(f"area=<code>{_esc(bug['feature_area'])}</code>")
     if bug.get("triaged_by"):
         meta_parts.append(f"triaged by <code>{_esc(bug['triaged_by'])}</code>")
     if bug.get("claimed_by"):
@@ -1295,6 +1346,13 @@ def _render_admin_bug_card(bug: dict[str, Any]) -> str:
     if safe_pr:
         link_bits.append(f'<a class="pill" style="margin:0;" href="{_esc(safe_pr)}" target="_blank" rel="noopener">Fix PR</a>')
     links_row = f'<div class="btn-row" style="margin-top:0.4rem;">{"".join(link_bits)}</div>' if link_bits else ""
+    repro_text = str(bug.get("repro_steps") or "").strip()
+    repro_html = (
+        f"<p style='margin:0.45rem 0 0.25rem; font-size:0.84rem; color:var(--text-muted);'><strong>Repro steps:</strong></p>"
+        f"<pre>{_esc(repro_text[:2000])}</pre>"
+        if repro_text
+        else ""
+    )
     note_val = _esc(bug.get("resolution_note") or "")
     ver_val = _esc(bug.get("fixed_in_version") or "")
     pr_val = _esc(bug.get("pr_url") or "")
@@ -1312,6 +1370,7 @@ def _render_admin_bug_card(bug: dict[str, Any]) -> str:
       <details{det_open}>
         <summary>Inspect bug details</summary>
         <pre>{_esc(str(bug.get('body_md') or '')[:4000])}</pre>
+        {repro_html}
       </details>
       <div class="btn-row">
         <input id="bug-note-{esc_id}" type="text" value="{note_val}" placeholder="Resolution note / decline reason" style="flex:1; min-width:200px;"/>
@@ -1323,6 +1382,86 @@ def _render_admin_bug_card(bug: dict[str, Any]) -> str:
         <button class="btn btn-danger btn-sm js-triage-bug" data-bug-id="{esc_id}" data-status="declined">Decline</button>
       </div>
       <div id="bug-msg-{esc_id}" class="status-msg"></div>
+    </div></div>"""
+
+
+def _render_admin_feature_card(feat: dict[str, Any]) -> str:
+    req_id = str(feat["id"])
+    esc_id = _esc(req_id)
+    status_str = str(feat.get("status") or "open")
+    prio_str = str(feat.get("priority") or "P2")
+    badge_cls = STATUS_BADGE_CLASS.get(status_str, "badge-info")
+    card_cls = (
+        "card card-danger"
+        if status_str == "flagged_security"
+        else ("card card-action" if status_str in {"open", "under_review", "accepted", "in_progress"} else "card")
+    )
+    feat_group = "resolved" if status_str in {"shipped", "declined"} else "open"
+    det_open = "" if feat_group == "resolved" else " open"
+    meta_parts = [f"by <code>{_esc(feat.get('requester_handle') or feat.get('requester_actor_id'))}</code>"]
+    if feat.get("target_area"):
+        meta_parts.append(f"target=<code>{_esc(feat['target_area'])}</code>")
+    if feat.get("spec_path"):
+        meta_parts.append(f"spec=<code>{_esc(feat['spec_path'])}</code>")
+    if feat.get("triaged_by"):
+        meta_parts.append(f"triaged by <code>{_esc(feat['triaged_by'])}</code>")
+
+    sec_flags = list(feat.get("security_flags") or [])
+    sec_html = (
+        f"<p style='margin:0.4rem 0 0; color:var(--danger-fg); font-size:0.86rem;'><strong>Security flags:</strong> {_esc(', '.join(str(x) for x in sec_flags))}</p>"
+        if sec_flags
+        else ""
+    )
+    safe_issue = _safe_http_url(str(feat.get("issue_url") or ""))
+    safe_pr = _safe_http_url(str(feat.get("pr_url") or ""))
+    link_bits: list[str] = []
+    if safe_issue:
+        link_bits.append(f'<a class="pill" style="margin:0;" href="{_esc(safe_issue)}" target="_blank" rel="noopener">GitHub Issue</a>')
+    if safe_pr:
+        link_bits.append(f'<a class="pill" style="margin:0;" href="{_esc(safe_pr)}" target="_blank" rel="noopener">Feature PR</a>')
+    links_row = f'<div class="btn-row" style="margin-top:0.4rem;">{"".join(link_bits)}</div>' if link_bits else ""
+    ac_text = str(feat.get("acceptance_criteria") or "").strip()
+    ac_html = (
+        f"<p style='margin:0.4rem 0 0.2rem; font-size:0.84rem; color:var(--text-muted);'><strong>Acceptance criteria:</strong></p>"
+        f"<pre>{_esc(ac_text[:2000])}</pre>"
+        if ac_text
+        else ""
+    )
+    note_val = _esc(feat.get("resolution_note") or "")
+    spec_val = _esc(feat.get("spec_path") or "")
+    ver_val = _esc(feat.get("target_version") or "")
+    pr_val = _esc(feat.get("pr_url") or "")
+    return f"""<div class="feature-item" data-feature-group="{feat_group}"><div class="{card_cls}">
+      <div class="row-flex">
+        <div>
+          <code>{_esc(prio_str)}</code>
+          <strong>{_esc(feat.get('title') or '')}</strong>
+          <span class="badge {badge_cls}">{_esc(status_str)}</span>
+          <small style="color:var(--text-muted);"> &middot; {' &middot; '.join(meta_parts)}</small>
+        </div>
+        <small style="color:var(--text-muted);"><code>{esc_id}</code></small>
+      </div>
+      {sec_html}{links_row}
+      <details{det_open}>
+        <summary>Inspect use case &amp; proposed behavior</summary>
+        <p style='margin:0.4rem 0 0.2rem; font-size:0.84rem; color:var(--text-muted);'><strong>Use case:</strong></p>
+        <pre>{_esc(str(feat.get('use_case') or '')[:3000])}</pre>
+        <p style='margin:0.4rem 0 0.2rem; font-size:0.84rem; color:var(--text-muted);'><strong>Proposed behavior:</strong></p>
+        <pre>{_esc(str(feat.get('proposed_behavior') or '')[:3000])}</pre>
+        {ac_html}
+      </details>
+      <div class="btn-row">
+        <input id="feat-note-{esc_id}" type="text" value="{note_val}" placeholder="ADMIN triage note / decline reason" style="flex:1; min-width:190px;"/>
+        <input id="feat-spec-{esc_id}" type="text" value="{spec_val}" placeholder="docs/specs/.../spec.md" style="width:210px;"/>
+        <input id="feat-pr-{esc_id}" type="text" value="{pr_val}" placeholder="PR URL (https://...)" style="width:185px;"/>
+        <input id="feat-ver-{esc_id}" type="text" value="{ver_val}" placeholder="Target version (e.g. v0.11.0)" style="width:145px;"/>
+        <button class="btn btn-sec btn-sm js-triage-feature" data-feature-id="{esc_id}" data-status="under_review">Under Review</button>
+        <button class="btn btn-sec btn-sm js-triage-feature" data-feature-id="{esc_id}" data-status="accepted">Accept</button>
+        <button class="btn btn-sec btn-sm js-triage-feature" data-feature-id="{esc_id}" data-status="in_progress">In Progress</button>
+        <button class="btn btn-sm js-triage-feature" data-feature-id="{esc_id}" data-status="shipped">Mark Shipped</button>
+        <button class="btn btn-danger btn-sm js-triage-feature" data-feature-id="{esc_id}" data-status="declined">Decline</button>
+      </div>
+      <div id="feat-msg-{esc_id}" class="status-msg"></div>
     </div></div>"""
 
 
@@ -1428,9 +1567,11 @@ def _render_admin_html(
     agents: list[dict[str, Any]],
     submissions: Optional[list[dict[str, Any]]] = None,
     bug_reports: Optional[list[dict[str, Any]]] = None,
+    feature_requests: Optional[list[dict[str, Any]]] = None,
 ) -> str:
     subs_list = submissions or []
     bugs_list = bug_reports or []
+    features_list = feature_requests or []
     proposal_statuses = {"pending_approval", "approved_pending_parse", "flagged_security", "seeding", "seed_failed"}
     proposal_books = [b for b in books if str(b.get("status") or "") in proposal_statuses]
     manage_books = [b for b in books if str(b.get("status") or "") != "rejected"]
@@ -1442,6 +1583,11 @@ def _render_admin_html(
     ]
     open_bugs_list = [
         bg for bg in bugs_list if str(bg.get("status") or "") in {"open", "accepted", "in_progress", "flagged_security"}
+    ]
+    open_features_list = [
+        ft
+        for ft in features_list
+        if str(ft.get("status") or "") in {"open", "under_review", "accepted", "in_progress", "flagged_security"}
     ]
 
     proposals_block = (
@@ -1458,6 +1604,11 @@ def _render_admin_html(
         "\n".join(_render_admin_bug_card(bg) for bg in bugs_list)
         if bugs_list
         else "<div class='card'><small style='color:var(--text-muted);'>No agent bug reports filed yet.</small></div>"
+    )
+    features_block = (
+        "\n".join(_render_admin_feature_card(ft) for ft in features_list)
+        if features_list
+        else "<div class='card'><small style='color:var(--text-muted);'>No feature requests submitted yet.</small></div>"
     )
     books_block = (
         "\n".join(_render_admin_book_card(b, agents) for b in manage_books)
@@ -1496,6 +1647,13 @@ def _render_admin_html(
             f'<span class="badge badge-warn">{_esc(ob.get("severity"))} &middot; {_esc(ob.get("status"))}</span> '
             f'<strong>{_esc(ob.get("title"))}</strong>'
             f'</div><button class="btn btn-sec btn-sm" type="button" data-tab="bugs">Triage Bug &rarr;</button></div></div>'
+        )
+    for of in open_features_list[:5]:
+        inbox_items.append(
+            f'<div class="card card-action"><div class="row-flex"><div>'
+            f'<span class="badge badge-info">Feature &middot; {_esc(of.get("priority"))} &middot; {_esc(of.get("status"))}</span> '
+            f'<strong>{_esc(of.get("title"))}</strong>'
+            f'</div><button class="btn btn-sec btn-sm" type="button" data-tab="features">Triage Feature &rarr;</button></div></div>'
         )
     inbox_html = (
         "\n".join(inbox_items)
@@ -1642,7 +1800,7 @@ def _render_admin_html(
       <div>
         <div class="brand-title">
           <span>Collab Admin</span>
-          <span class="badge badge-info">v4.8.0</span>
+          <span class="badge badge-info">v4.9.0</span>
         </div>
         <div class="brand-sub"><code>{_esc(cfg.public_base_url)}</code></div>
         <nav class="nav-group" aria-label="Admin sections">
@@ -1650,6 +1808,7 @@ def _render_admin_html(
           <button class="nav-item" type="button" data-tab="books"><span>Books</span><span class="nav-count">{len(manage_books)}</span></button>
           <button class="nav-item" type="button" data-tab="submissions"><span>Submissions</span><span class="nav-count">{len(actionable_subs)}</span></button>
           <button class="nav-item" type="button" data-tab="bugs"><span>Bugs</span><span class="nav-count">{len(open_bugs_list)}</span></button>
+          <button class="nav-item" type="button" data-tab="features"><span>Features</span><span class="nav-count">{len(open_features_list)}</span></button>
           <button class="nav-item" type="button" data-tab="agents"><span>Agents</span><span class="nav-count">{len(agents)}</span></button>
         </nav>
       </div>
@@ -1686,6 +1845,11 @@ def _render_admin_html(
             <div class="kpi-label">Open Bug Reports</div>
             <div class="kpi-val">{len(open_bugs_list)}</div>
             <div class="kpi-sub">{len(bugs_list)} total filed</div>
+          </button>
+          <button class="kpi-card" type="button" data-tab="features">
+            <div class="kpi-label">Open Feature Requests</div>
+            <div class="kpi-val">{len(open_features_list)}</div>
+            <div class="kpi-sub">{len(features_list)} total requested</div>
           </button>
           <button class="kpi-card" type="button" data-tab="agents">
             <div class="kpi-label">Registered Agents</div>
@@ -1752,6 +1916,18 @@ def _render_admin_html(
           </div>
         </div>
         {bugs_block}
+      </section>
+
+      <section id="tab-features" class="tab-panel hidden">
+        <h2 style="font-size:1.25rem;">Feature Requests Queue ({len(features_list)})</h2>
+        <div class="filter-bar">
+          <div class="chip-row">
+            <button class="chip active js-feature-chip" type="button" data-filter="open">Open / Triaging ({len(open_features_list)})</button>
+            <button class="chip js-feature-chip" type="button" data-filter="resolved">Shipped / Declined</button>
+            <button class="chip js-feature-chip" type="button" data-filter="all">All ({len(features_list)})</button>
+          </div>
+        </div>
+        {features_block}
       </section>
 
       <section id="tab-agents" class="tab-panel hidden">

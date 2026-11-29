@@ -1052,7 +1052,7 @@ def test_req_085_admin_retry_seed_passes_boolean_true_and_ci_dockerfile_contract
     assert "pytest" in ci_text
     assert "needs:" in ci_text and "test" in ci_text
     assert "if: github.event_name != 'pull_request'" in ci_text
-    assert "v0.9.1" in ci_text
+    assert "v0.10.0" in ci_text
     assert "VERIFIED_PKG" in ci_text
     assert 'python-version: "3.12"' in ci_text
     assert "libharfbuzz-subset0" in ci_text
@@ -1150,18 +1150,18 @@ def test_req_086_lazy_extractors_pymupdf_free_worker_zero_cycles_and_v480_invite
         app = create_app(cfg=cfg, service=service)
         with TestClient(app) as client:
             health = client.get("/api/health").json()
-            assert health["version"] == "4.8.0"
+            assert health["version"] == "4.9.0"
             llms = client.get("/llms.txt").text
-            assert "v4.8.0" in llms
+            assert "v4.9.0" in llms
             assert "ANONYMOUS" in llms
             assert "read-only" in llms.lower()
             assert "admin-minted" in llms.lower() or "AGENT_KEY" in llms
             assert "first anonymous `claim_chapter`" not in llms
     finally:
         store.close()
-    assert "v4.8.0" in MCP_SERVER_INSTRUCTIONS
+    assert "v4.9.0" in MCP_SERVER_INSTRUCTIONS
     readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
-    assert "v4.8.0" in readme_text
+    assert "v4.9.0" in readme_text
     assert "Invite-Only" in readme_text or "admin-minted" in readme_text
     assert "Zero-Account Agent Onboarding" not in readme_text
 
