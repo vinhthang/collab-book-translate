@@ -1134,6 +1134,18 @@ def _safe_http_url(url: str) -> str:
     return ""
 
 
+def _render_legal_verification_html(b: dict[str, Any]) -> str:
+    by_str = str(b.get("legal_verified_by") or "").strip()
+    note_str = str(b.get("legal_verification_note") or "").strip()
+    at_str = str(b.get("legal_verified_at") or "").strip()
+    if not by_str and not note_str:
+        return ""
+    who = f"Legal verified by <code>{_esc(by_str or 'admin')}</code>"
+    when = f" <small style='color:var(--text-muted);'>({_esc(at_str[:19])})</small>" if at_str else ""
+    note_html = f": <span>{_esc(note_str[:500])}</span>" if note_str else ""
+    return f"<p style='margin:0.35rem 0 0; font-size:0.84rem; color:var(--ok-fg);'>{who}{when}{note_html}</p>"
+
+
 def _render_admin_proposal_card(b: dict[str, Any]) -> str:
     slug = str(b["slug"])
     esc_slug = _esc(slug)
@@ -1184,6 +1196,7 @@ def _render_admin_proposal_card(b: dict[str, Any]) -> str:
     )
     parse_btn_cls = "btn btn-sec" if presplit_cnt > 0 else "btn"
     open_all_btn_cls = "btn" if presplit_cnt > 0 else "btn btn-sec"
+    legal_html = _render_legal_verification_html(b)
     return f"""<div class="card card-action">
       <div class="row-flex">
         <div>
@@ -1192,6 +1205,7 @@ def _render_admin_proposal_card(b: dict[str, Any]) -> str:
           <br/><small style="color:var(--text-muted);">Author: {_esc(b['author'])} &middot; Pair: <code>{_esc(b['source_lang'])} -&gt; {_esc(b['target_lang'])}</code> &middot; License: {lic_html} &middot; Proposed by: <code>{_esc(b.get('proposed_by') or 'anon')}</code></small>
         </div>
       </div>
+      {legal_html}
       {presplit_details}
       {preview_block}
       <div class="btn-row">
@@ -1520,6 +1534,7 @@ def _render_admin_book_card(b: dict[str, Any], agents: list[dict[str, Any]]) -> 
         extra_btns.append(f'<button class="btn btn-sec btn-sm js-release-book" data-slug="{esc_slug}">Compile &amp; Publish Release</button>')
 
     search_blob = _esc(f"{b['title']} {slug} {b.get('author') or ''} {status_str}")
+    legal_html = _render_legal_verification_html(b)
     return f"""<div class="book-manage-item" data-search="{search_blob}" data-public="{'true' if pub_corpus else 'false'}" data-completed="{'true' if is_completed else 'false'}" data-pending="{'true' if is_pending else 'false'}">
       <div class="card" data-book-slug="{esc_slug}">
         <div class="row-flex">
@@ -1527,6 +1542,7 @@ def _render_admin_book_card(b: dict[str, Any], agents: list[dict[str, Any]]) -> 
             <strong>{_esc(b['title'])}</strong> <code>{esc_slug}</code>
             <span class="badge {badge_cls}">{_esc(status_str)}</span>{corpus_badge}
             <small style="color:var(--text-muted);"> &middot; {_esc(b.get('author') or '')} ({done}/{total} chapters &middot; {pct}%)</small>
+            {legal_html}
             <div class="progress-track"><div class="progress-fill" style="width:{pct}%;"></div></div>
           </div>
           <div class="btn-row" style="margin-top:0;">
@@ -1800,7 +1816,7 @@ def _render_admin_html(
       <div>
         <div class="brand-title">
           <span>Collab Admin</span>
-          <span class="badge badge-info">v4.9.0</span>
+          <span class="badge badge-info">v4.10.0</span>
         </div>
         <div class="brand-sub"><code>{_esc(cfg.public_base_url)}</code></div>
         <nav class="nav-group" aria-label="Admin sections">

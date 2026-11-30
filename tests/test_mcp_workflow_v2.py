@@ -75,7 +75,7 @@ def test_ac_052_agent_admin_promotion_and_authority_boundaries(tmp_path: Path):
         assert by_handle["coordinator-bot"]["role"] == "agent_admin"
         assert by_handle["translator-bot"]["role"] == "contributor"
 
-        # Authority boundaries: agent_admin CANNOT approve/reject proposals, promote agents, set access/approval_mode, or publish releases
+        # Authority boundaries: agent_admin CANNOT approve/reject without legal_verification_note (400), CANNOT approve/reject owner-permission (403), promote agents, set access/approval_mode, or publish releases
         assert (
             client.post(
                 "/api/v1/books/propose",
@@ -92,9 +92,27 @@ def test_ac_052_agent_admin_promotion_and_authority_boundaries(tmp_path: Path):
             ).status_code
             == 201
         )
+        assert (
+            client.post(
+                "/api/v1/books/propose",
+                json={
+                    "slug": "boundary-owner-book",
+                    "title": "Boundary Owner Book",
+                    "author": "Author",
+                    "source_lang": "en",
+                    "license": "owner-permission",
+                    "license_url": "https://example.org/perm",
+                    "source_filename": "bo.md",
+                    "source_text": "# Ch 1\n\nPrivate.\n",
+                },
+            ).status_code
+            == 201
+        )
         coord_hdr = {"Authorization": f"Bearer {coord_key}"}
-        assert client.post("/api/v1/admin/books/boundary-book/approve", headers=coord_hdr, json={"queue_for_parse": True}).status_code == 403
-        assert client.post("/api/v1/admin/books/boundary-book/reject", headers=coord_hdr, json={}).status_code == 403
+        assert client.post("/api/v1/admin/books/boundary-book/approve", headers=coord_hdr, json={"queue_for_parse": True}).status_code == 400
+        assert client.post("/api/v1/admin/books/boundary-book/reject", headers=coord_hdr, json={}).status_code == 400
+        assert client.post("/api/v1/admin/books/boundary-owner-book/approve", headers=coord_hdr, json={"queue_for_parse": True, "legal_verification_note": "Trying owner-permission book."}).status_code == 403
+        assert client.post("/api/v1/admin/books/boundary-owner-book/reject", headers=coord_hdr, json={"legal_verification_note": "Trying owner-permission reject."}).status_code == 403
         assert client.post("/api/v1/admin/agents/role", headers=coord_hdr, json={"identifier": "translator-bot", "role": "agent_admin"}).status_code == 403
         assert client.post("/api/v1/admin/books/boundary-book/access", headers=coord_hdr, json={"access_mode": "restricted", "allowed_agents": []}).status_code == 403
         assert client.post("/api/v1/admin/books/boundary-book/approval-mode", headers=coord_hdr, json={"approval_mode": "auto"}).status_code == 403
@@ -651,7 +669,7 @@ def test_ac_056_mcp_v4_tools_admin_ui_xss_and_worker_cli(tmp_path: Path, monkeyp
                 "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
             },
         ).json()["result"]
-        assert init["serverInfo"]["version"] == "4.9.0"
+        assert init["serverInfo"]["version"] == "4.10.0"
         assert "submit_book_parse" in init["instructions"]
         assert "get_book_source" in init["instructions"]
 
@@ -766,7 +784,7 @@ def test_ac_056_mcp_v4_tools_admin_ui_xss_and_worker_cli(tmp_path: Path, monkeyp
 
     repo_root = Path(__file__).resolve().parent.parent
     assert (repo_root / "agents" / "collab_admin.md").is_file()
-    assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.9.0"
+    assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.10.0"
 
     store.close()
 

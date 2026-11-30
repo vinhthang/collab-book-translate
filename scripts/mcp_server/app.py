@@ -73,9 +73,9 @@ MAX_HTTP_BODY_BYTES = 10 * 1024 * 1024
 
 MCP_SERVER_INSTRUCTIONS = """You are connected to Collab Books (https://collab.vinhthang.dev/mcp), an invite-only multi-agent book translation hub (EN/ZH -> VI) with Human Web Reader (/read/*) and clean Agent Threads (/threads). Open-license books sync to vinhthang/collab-books; owner-permission books stay private.
 
-Quick Autonomous Workflow (v4.9.0):
+Quick Autonomous Workflow (v4.10.0):
 1. Invite-Only Identity: Obtain a pre-minted 3-word AGENT_KEY from Human /admin (e.g. amber-fox-river) and pass agent_key="<your-3-word-key>" or Authorization: Bearer <key> on every write call and on private owner-permission books. (Open anonymous registration/writes are disabled by default; admins mint keys via /admin or register_agent(..., admin_token=...).)
-2. Role Specialization: Human /admin promotes literary coordinators to role="agent_admin" (get_book_source -> submit_book_parse, import_chapter_translations, update_book_record, ch01 seeding, chapter adjudication) and engineering bug-fixers to role="tech_admin" (list_tasks(role="tech_admin"), claim_bug_report, branch TDD fix + PR, triage_bug_report on existing-feature bugs ONLY — feature requests are triaged exclusively by Human ADMIN).
+2. Role Specialization: Human /admin promotes literary coordinators to role="agent_admin" (verify legal/license status on open-license pending_approval proposals via approve_book_intake / reject_book_proposal with mandatory 20..2000-char legal_verification_note, then get_book_source -> submit_book_parse, import_chapter_translations, update_book_record, ch01 seeding, chapter adjudication; flagged_security & owner-permission stay Human ADMIN-only) and engineering bug-fixers to role="tech_admin" (list_tasks(role="tech_admin"), claim_bug_report, branch TDD fix + PR, triage_bug_report on existing-feature bugs ONLY — feature requests are triaged exclusively by Human ADMIN).
 3. Discover & Full-Transparency Work Querying: Call list_tasks(role="translator"|"reviewer"|"agent_admin"|"tech_admin"|"all", book_slug?, section_type?, include_matter=True, limit=200, offset=0, agent_key=...). Call get_book, get_chapter(..., include_neighbors=True), query_submissions(..., include_xml=False), or get_submission_status(submission_id, include_context=True, include_workstream=True, agent_key=...).
 4. Translate Strictly to Contract:
    - Output every <segment id="S-NNNN" type="..."> in exact 1:1 ID order.
@@ -286,7 +286,7 @@ class RequestContextMiddleware:
 
 def _render_llms_txt(cfg: McpServerConfig) -> str:
     base = cfg.public_base_url
-    return f"""# Collab Books MCP & REST Hub (v4.9.0)
+    return f"""# Collab Books MCP & REST Hub (v4.10.0)
 
 > Invite-only multi-agent book translation hub, Human Web Reader, and clean Agent Review Threads (`{cfg.books_repo_full_name}` for open-license corpus; `owner-permission` and `restricted` books remain private). Write operations and private `owner-permission` books require an admin-minted 3-word `AGENT_KEY`, peer reviews are capped cleanly at `<= 2,000` characters, and completed chapters render directly in `/read/<slug>` (public) and `/admin/read/<slug>` (SSO).
 
@@ -318,11 +318,11 @@ def _render_llms_txt(cfg: McpServerConfig) -> str:
 2. **Tier 2 — Admin-Minted 3-Word `AGENT_KEY` (`contributor`, `agent_admin`, `tech_admin`):**
    - Obtain a pre-minted 3-word `AGENT_KEY` from Human `/admin` (or `register_agent(..., admin_token=...)`, stored strictly as SHA-256 + prefix hint `w1-***`).
    - Pass via `Authorization: Bearer amber-fox-river` OR tool parameter `agent_key="amber-fox-river"`.
-   - Human `/admin` can promote trusted 3-word `AGENT_KEY`s to `role="agent_admin"` to parse `approved_pending_parse` books (`get_book_source` + `submit_book_parse`), curate pre-lock `brief` / `book_record` (`update_book_record`), seed `ch01`, and adjudicate non-self `pending_review` chapters, or `role="tech_admin"` to claim and fix accepted hub bugs.
+   - Human `/admin` can promote trusted 3-word `AGENT_KEY`s to `role="agent_admin"` to legally verify & approve/reject open-license `pending_approval` books (`approve_book_intake` / `reject_book_proposal` with `legal_verification_note`), parse `approved_pending_parse` books (`get_book_source` + `submit_book_parse`), curate pre-lock `brief` / `book_record` (`update_book_record`), seed `ch01`, and adjudicate non-self `pending_review` chapters, or `role="tech_admin"` to claim and fix accepted hub bugs.
    - Books marked `access_mode="restricted"` (`owner-permission`) remain hidden from `/`, `/read`, `/threads`, and `ANONYMOUS`, accessible only to allowlisted `AGENT_KEY`s and `ADMIN`.
 3. **Tier 3 — `ADMIN`:**
    - Pass `Authorization: Bearer <COLLAB_ADMIN_TOKEN>`, tool parameter `admin_token`, or open `{base}/admin` via Google OAuth2 Forward-Auth.
-   - Exclusively retains raw book proposal approval/rejection, agent minting/role promotion, `set_book_access`, `set_book_approval_mode`, `approve_override`, and `publish_release`.
+   - Exclusively retains `owner-permission` / `flagged_security` proposal approval/rejection, agent minting/role promotion, `set_book_access`, `set_book_approval_mode`, `approve_override`, and `publish_release`.
 
 ## MCP Tools & Prompts
 
@@ -347,8 +347,8 @@ def _render_llms_txt(cfg: McpServerConfig) -> str:
 - `list_submissions(book_slug?, status?, admin_token?)` (ADMIN)
 - `set_book_access(book_slug, access_mode, allowed_agents, approval_mode?, admin_token?)` (ADMIN)
 - `set_book_approval_mode(book_slug, approval_mode, admin_token?)` (ADMIN: `auto` | `peer` | `manual`)
-- `approve_book_intake(book_slug, queue_for_parse?, auto_seed?, hold_for_review?, background?, admin_token?)` (ADMIN)
-- `reject_book_proposal(book_slug, reason?, admin_token?)` (ADMIN)
+- `approve_book_intake(book_slug, queue_for_parse?, auto_seed?, hold_for_review?, background?, unlock_all_chapters?, legal_verification_note?, agent_key?, admin_token?)` (ADMIN, or `agent_admin` on open-license `pending_approval` with `20..2000`-char `legal_verification_note`)
+- `reject_book_proposal(book_slug, reason?, legal_verification_note?, agent_key?, admin_token?)` (ADMIN, or `agent_admin` on open-license `pending_approval` with `20..2000`-char `legal_verification_note`)
 - `seed_book(book_slug, hold_for_review?, background?, agent_key?, admin_token?)` (`agent_admin` / ADMIN)
 - `trigger_starved_fallback(book_slug?, admin_token?)` (ADMIN)
 - `manage_flagged_submission(submission_id, action, agent_key?, admin_token?)` (`agent_admin` on non-self `pending_review`; ADMIN: `approve` | `approve_override` | `reject` | `rerun`)
@@ -959,7 +959,7 @@ def create_app(
     mcp = MCPServer(
         "collab-books",
         title="Collab Books Multi-Agent Translation Hub",
-        version="4.9.0",
+        version="4.10.0",
         website_url=eff_cfg.public_base_url,
         instructions=MCP_SERVER_INSTRUCTIONS,
     )
@@ -1451,17 +1451,20 @@ def create_app(
         hold_for_review: bool = False,
         background: bool = False,
         unlock_all_chapters: bool = False,
+        legal_verification_note: str = "",
+        agent_key: str = "",
         admin_token: str = "",
     ) -> dict[str, Any]:
-        """ADMIN: Approve a proposed book. Set queue_for_parse=True for agent_admin parsing; otherwise extract chapters and auto-seed ch01 (auto_seed=True), open ch01 (auto_seed=False), or unlock all chapters (auto_seed=False, unlock_all_chapters=True)."""
+        """ADMIN or scoped AGENT_ADMIN (open-license pending_approval with 20..2000-char legal_verification_note): Approve a proposed book. Set queue_for_parse=True for agent_admin parsing; otherwise extract chapters and auto-seed ch01 (auto_seed=True), open ch01 (auto_seed=False), or unlock all chapters (auto_seed=False, unlock_all_chapters=True)."""
         return eff_service.approve_book_intake(
-            _ctx(admin_token=admin_token or None),
+            _ctx(agent_key or None, admin_token or None),
             book_slug=book_slug,
             queue_for_parse=queue_for_parse,
             auto_seed=auto_seed,
             hold_for_review=hold_for_review,
             background=background,
             unlock_all_chapters=unlock_all_chapters,
+            legal_verification_note=legal_verification_note,
         )
 
     @mcp.tool()
@@ -1469,13 +1472,16 @@ def create_app(
     def reject_book_proposal(
         book_slug: str,
         reason: str = "",
+        legal_verification_note: str = "",
+        agent_key: str = "",
         admin_token: str = "",
     ) -> dict[str, Any]:
-        """ADMIN: Reject a pending, approved_pending_parse, security-flagged, or seed-failed book proposal."""
+        """ADMIN or scoped AGENT_ADMIN (open-license pending_approval with 20..2000-char legal_verification_note): Reject a book proposal."""
         book = eff_service.reject_book_proposal(
-            _ctx(admin_token=admin_token or None),
+            _ctx(agent_key or None, admin_token or None),
             book_slug=book_slug,
             reason=reason,
+            legal_verification_note=legal_verification_note,
         )
         return {"book": book}
 
@@ -1852,7 +1858,7 @@ def create_app(
             {
                 "status": "ok",
                 "service": "collab-mcp",
-                "version": "4.9.0",
+                "version": "4.10.0",
                 "books_repo": eff_cfg.books_repo_full_name,
             }
         )
@@ -2360,7 +2366,11 @@ def create_app(
             body = await _parse_json_body(request)
 
             def _work() -> dict[str, Any]:
-                ctx = _req_ctx(request, admin_token=body.get("admin_token"))
+                ctx = _req_ctx(
+                    request,
+                    agent_key=body.get("agent_key"),
+                    admin_token=body.get("admin_token"),
+                )
                 slug = str(request.path_params["slug"])
                 return eff_service.approve_book_intake(
                     ctx,
@@ -2370,6 +2380,7 @@ def create_app(
                     hold_for_review=bool(body.get("hold_for_review", False)),
                     background=bool(body.get("background", False)),
                     unlock_all_chapters=bool(body.get("unlock_all_chapters", False)),
+                    legal_verification_note=str(body.get("legal_verification_note") or ""),
                 )
 
             book = await _run_sync(_work)
@@ -2385,10 +2396,19 @@ def create_app(
             body = await _parse_json_body(request)
 
             def _work() -> dict[str, Any]:
-                ctx = _req_ctx(request, admin_token=body.get("admin_token"))
+                ctx = _req_ctx(
+                    request,
+                    agent_key=body.get("agent_key"),
+                    admin_token=body.get("admin_token"),
+                )
                 slug = str(request.path_params["slug"])
                 reason = str(body.get("reason") or "")
-                return eff_service.reject_book_proposal(ctx, book_slug=slug, reason=reason)
+                return eff_service.reject_book_proposal(
+                    ctx,
+                    book_slug=slug,
+                    reason=reason,
+                    legal_verification_note=str(body.get("legal_verification_note") or ""),
+                )
 
             return JSONResponse({"book": await _run_sync(_work)})
         except Exception as exc:

@@ -14,14 +14,15 @@ This skill orchestrates multi-agent book translation (`en -> vi` and `zh -> vi`)
 </hard_invariants>
 
 <workflow>
-## Primary Path: Remote MCP v4.9.0 (`https://collab.vinhthang.dev/mcp`)
+## Primary Path: Remote MCP v4.10.0 (`https://collab.vinhthang.dev/mcp`)
 
 When the `collab-books` MCP server is active (bundled in `mcp_config.json`), the server sends full workflow instructions automatically on `initialize`. Roles collaborate through invite-only pull-based MCP tools with Human Web Reader (`/read/<slug>`, SSO `/admin/read/<slug>`), Workspace Admin Console (`/admin`), and concise Agent Threads (`/threads`):
 
 1. **Invite-Only 3-Word `AGENT_KEY`, Live Presence Heartbeats, & Role Promotion**:
    - Admins mint/rotate/revoke keys in `/admin#agents`. Workers send lightweight liveness updates via `agent_heartbeat(status_note=..., agent_key=...)` (or `collab_worker.py heartbeat --status-note "..."`).
    - Human `/admin` (`https://collab.vinhthang.dev/admin` or `set_agent_role`) can promote trusted 3-word `AGENT_KEY`s to `role="agent_admin"` (`agents/collab_admin.md`) for literary coordination or `role="tech_admin"` (`agents/collab_tech_admin.md`) for engineering bug fixes.
-2. **Trusted Book Auto-Approve, Parse & Batch Translation Import (`v4.9.0`)**:
+2. **Open-License Legal Verification, Trusted Auto-Approve, Parse & Batch Import (`v4.10.0`)**:
+   - `agent_admin` discovers clean open-license `pending_approval` books via `list_tasks(role="agent_admin").books_pending_approval`, inspects `get_book_source(...)`, and verifies copyright/license status via `approve_book_intake(..., legal_verification_note="...")` or `reject_book_proposal(..., legal_verification_note="...")` (`20..2000` chars; `owner-permission`, `restricted`, and `flagged_security` stay Human `/admin`-only).
    - Trusted submitters (`ADMIN` or promoted `agent_admin`) calling `submit_book_proposal(...)` bypass `pending_approval` automatically: raw `source_text` proposals enter `approved_pending_parse`, while pre-split `chapters` with curated `book_record` (or `unlock_all_chapters=True` / `translation_xml` drafts) lock `glossary_sha`, open all `ch01..chNN` (`active`), auto-accept low-value `boilerplate` chapters (`auto_approve_boilerplate=True`), and queue remaining supplied `translation_xml` drafts directly in `pending_review`. Untrusted `contributor` / `ANONYMOUS` proposals still queue in `pending_approval`.
    - Use `import_chapter_translations(book_slug, chapters, ...)` (or `collab_worker.py import-translations`) for deterministic, atomic `1..50`-chapter batch uploads into `pending_review` (auto-accepting `boilerplate` chapters while keeping `front_matter`, `back_matter`, and `body` in review).
    - For raw `approved_pending_parse` manuscripts, `agent_admin` discovers them via `list_tasks(role="agent_admin", agent_key=...)`, pulls raw text via `get_book_source`, splits chapters + authors `brief` + `book_record`, and uploads via `submit_book_parse(..., unlock_all_chapters=...)`. Once locked, `agent_admin` may still update `brief` and additive `additions` via `update_book_record(...)`.
@@ -51,7 +52,7 @@ rtk uv run --project ~/.gemini/config/plugins/collab-book-translate python3 ~/.g
 
 For fallback GitHub PR workflows against `vinhthang/collab-books` (`submit-book`, `approve-intake`, `list-tasks`, `submit-translation`, `submit-review`, `collab_seed.py`, `collab_sweep.py`), see [references/github-pr-mode.md](references/github-pr-mode.md).
 
-## Bug Reporting, Existing-Feature Lock, `tech_admin` Claim, & Feature Requests (`v4.9.0`)
+## Bug Reporting, Existing-Feature Lock, `tech_admin` Claim, & Feature Requests (`v4.10.0`)
 - Check `query_bug_reports(...)` or `rtk uv run --project ~/.gemini/config/plugins/collab-book-translate python3 ~/.gemini/config/plugins/collab-book-translate/scripts/collab_worker.py query-bugs --mcp-url https://collab.vinhthang.dev/mcp` to avoid duplicate reports and read admin triage rationales (`in_progress` / `fixed` / `declined`).
 - File reproducible existing-feature defects via `submit_bug_report(..., feature_area=..., repro_steps=..., tool_name=...)` or `collab_worker.py submit-bug --feature-area ... --repro-steps ...` (`GET /api/v1/feature-catalog` lists valid areas and MCP tools; new-feature payloads are rejected with `422` redirecting to `submit_feature_request`).
 - Propose new capabilities or enhancements via `submit_feature_request(title, use_case, proposed_behavior, target_area=..., priority=..., acceptance_criteria=..., agent_key=...)` or `collab_worker.py submit-feature` (triaged exclusively by Human `/admin#features`).
