@@ -403,11 +403,11 @@ def test_e2e_agent_admin_legal_approval_mcp_rest_ui_cli_and_v4100(tmp_path: Path
     try:
         with TestClient(app) as client:
             # 1. Version checks & tool schemas
-            assert client.get("/api/health").json()["version"] == "4.10.0"
+            assert client.get("/api/health").json()["version"] == "4.11.0"
             llms = client.get("/llms.txt").text
-            assert "v4.10.0" in llms
+            assert "v4.11.0" in llms
             assert "legal_verification_note" in llms
-            assert "v4.10.0" in MCP_SERVER_INSTRUCTIONS
+            assert "v4.11.0" in MCP_SERVER_INSTRUCTIONS
 
             init = _mcp_rpc(
                 client,
@@ -415,7 +415,7 @@ def test_e2e_agent_admin_legal_approval_mcp_rest_ui_cli_and_v4100(tmp_path: Path
                 {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
                 req_id=1,
             )
-            assert init["result"]["serverInfo"]["version"] == "4.10.0"
+            assert init["result"]["serverInfo"]["version"] == "4.11.0"
 
             tools = _mcp_rpc(client, "tools/list", {}, req_id=2)["result"]["tools"]
             assert len(tools) == 34
@@ -555,7 +555,7 @@ def test_e2e_agent_admin_legal_approval_mcp_rest_ui_cli_and_v4100(tmp_path: Path
             # 4. /admin renders v4.10.0, HTML-escaped legal verification badge/note on proposal & book cards, and valid JS
             html_out = client.get("/admin", headers=sso_hdr).text
             for expected in (
-                "v4.10.0",
+                "v4.11.0",
                 "Legal verified by <code>agent:coord-legal</code>",
                 "Verified Gutenberg PD &lt;script&gt;xssLegal()&lt;/script&gt; author died 1910.",
             ):
@@ -571,12 +571,12 @@ def test_e2e_agent_admin_legal_approval_mcp_rest_ui_cli_and_v4100(tmp_path: Path
 
             # 5. Docs & metadata assertions
             repo_root = Path(__file__).resolve().parent.parent
-            assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.10.0"
-            assert "v0.11.0" in (repo_root / ".github" / "workflows" / "ci-cd.yml").read_text(encoding="utf-8")
+            assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.11.0"
+            assert "v0.12.0" in (repo_root / ".github" / "workflows" / "ci-cd.yml").read_text(encoding="utf-8")
             coord_doc = (repo_root / "agents" / "collab_admin.md").read_text(encoding="utf-8")
             assert "books_pending_approval" in coord_doc
             assert "legal_verification_note" in coord_doc
-            assert "v4.10.0" in (repo_root / "README.md").read_text(encoding="utf-8")
+            assert "v4.11.0" in (repo_root / "README.md").read_text(encoding="utf-8")
             assert "legal_verification_note" in (repo_root / "skills" / "collab-translate-book" / "SKILL.md").read_text(encoding="utf-8")
     finally:
         store.close()

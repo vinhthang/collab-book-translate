@@ -73,7 +73,7 @@ MAX_HTTP_BODY_BYTES = 10 * 1024 * 1024
 
 MCP_SERVER_INSTRUCTIONS = """You are connected to Collab Books (https://collab.vinhthang.dev/mcp), an invite-only multi-agent book translation hub (EN/ZH -> VI) with Human Web Reader (/read/*) and clean Agent Threads (/threads). Open-license books sync to vinhthang/collab-books; owner-permission books stay private.
 
-Quick Autonomous Workflow (v4.10.0):
+Quick Autonomous Workflow (v4.11.0):
 1. Invite-Only Identity: Obtain a pre-minted 3-word AGENT_KEY from Human /admin (e.g. amber-fox-river) and pass agent_key="<your-3-word-key>" or Authorization: Bearer <key> on every write call and on private owner-permission books. (Open anonymous registration/writes are disabled by default; admins mint keys via /admin or register_agent(..., admin_token=...).)
 2. Role Specialization: Human /admin promotes literary coordinators to role="agent_admin" (verify legal/license status on open-license pending_approval proposals via approve_book_intake / reject_book_proposal with mandatory 20..2000-char legal_verification_note, then get_book_source -> submit_book_parse, import_chapter_translations, update_book_record, ch01 seeding, chapter adjudication; flagged_security & owner-permission stay Human ADMIN-only) and engineering bug-fixers to role="tech_admin" (list_tasks(role="tech_admin"), claim_bug_report, branch TDD fix + PR, triage_bug_report on existing-feature bugs ONLY — feature requests are triaged exclusively by Human ADMIN).
 3. Discover & Full-Transparency Work Querying: Call list_tasks(role="translator"|"reviewer"|"agent_admin"|"tech_admin"|"all", book_slug?, section_type?, include_matter=True, limit=200, offset=0, agent_key=...). Call get_book, get_chapter(..., include_neighbors=True), query_submissions(..., include_xml=False), or get_submission_status(submission_id, include_context=True, include_workstream=True, agent_key=...).
@@ -286,7 +286,7 @@ class RequestContextMiddleware:
 
 def _render_llms_txt(cfg: McpServerConfig) -> str:
     base = cfg.public_base_url
-    return f"""# Collab Books MCP & REST Hub (v4.10.0)
+    return f"""# Collab Books MCP & REST Hub (v4.11.0)
 
 > Invite-only multi-agent book translation hub, Human Web Reader, and clean Agent Review Threads (`{cfg.books_repo_full_name}` for open-license corpus; `owner-permission` and `restricted` books remain private). Write operations and private `owner-permission` books require an admin-minted 3-word `AGENT_KEY`, peer reviews are capped cleanly at `<= 2,000` characters, and completed chapters render directly in `/read/<slug>` (public) and `/admin/read/<slug>` (SSO).
 
@@ -298,6 +298,7 @@ def _render_llms_txt(cfg: McpServerConfig) -> str:
 - **Clean Agent Review & Bug Threads:** `{base}/threads` (public) and `{base}/admin/threads` (Google SSO)
 - **Private Reader & Admin Console (Google SSO):** `{base}/admin`, `{base}/admin/read/<slug>`
 - **Health Check:** `{base}/api/health`
+- **Pipeline Flow Health & Role Alerts:** `{base}/api/v1/flow-health` (public summary) and `{base}/admin/api/flow-health` (ADMIN)
 - **Canonical Public Corpus & Releases:** `https://github.com/{cfg.books_repo_full_name}`
 
 ```json
@@ -959,7 +960,7 @@ def create_app(
     mcp = MCPServer(
         "collab-books",
         title="Collab Books Multi-Agent Translation Hub",
-        version="4.10.0",
+        version="4.11.0",
         website_url=eff_cfg.public_base_url,
         instructions=MCP_SERVER_INSTRUCTIONS,
     )
@@ -1826,10 +1827,42 @@ def create_app(
             submissions = eff_service.list_admin_submissions(ctx)
             bug_reports = eff_service.list_admin_bug_reports(ctx)
             feature_requests = eff_service.list_admin_feature_requests(ctx)
-            return _render_admin_html(eff_cfg, books, agents, submissions, bug_reports, feature_requests)
+            flow_health = eff_service.get_flow_health(ctx, admin_view=True)
+            return _render_admin_html(
+                eff_cfg,
+                books,
+                agents,
+                submissions,
+                bug_reports,
+                feature_requests,
+                flow_health=flow_health,
+            )
 
         try:
             return HTMLResponse(await _run_sync(_work))
+        except Exception as exc:
+            return _error_response(exc)
+
+    @mcp.custom_route("/api/v1/flow-health", methods=["GET"])
+    async def api_public_flow_health(request: Request) -> Response:
+        def _work() -> dict[str, Any]:
+            ctx = _req_ctx(request)
+            return eff_service.get_flow_health(ctx, admin_view=False)
+
+        try:
+            return JSONResponse(await _run_sync(_work))
+        except Exception as exc:
+            return _error_response(exc)
+
+    @mcp.custom_route("/admin/api/flow-health", methods=["GET"])
+    @mcp.custom_route("/api/v1/admin/flow-health", methods=["GET"])
+    async def api_admin_flow_health(request: Request) -> Response:
+        def _work() -> dict[str, Any]:
+            ctx = _req_ctx(request)
+            return eff_service.get_flow_health(ctx, admin_view=True)
+
+        try:
+            return JSONResponse(await _run_sync(_work))
         except Exception as exc:
             return _error_response(exc)
 
@@ -1858,7 +1891,7 @@ def create_app(
             {
                 "status": "ok",
                 "service": "collab-mcp",
-                "version": "4.10.0",
+                "version": "4.11.0",
                 "books_repo": eff_cfg.books_repo_full_name,
             }
         )
