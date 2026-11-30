@@ -693,11 +693,11 @@ def test_e2e_mcp_rest_admin_ui_cli_and_catalog_conformance(tmp_path: Path, monke
     try:
         with TestClient(app) as client:
             # 1. Version checks & live MCP tools/list == TOOL_TO_FEATURE_AREA conformance
-            assert client.get("/api/health").json()["version"] == "4.9.0"
+            assert client.get("/api/health").json()["version"] == "4.10.0"
             llms_txt = client.get("/llms.txt").text
-            assert "v4.9.0" in llms_txt
+            assert "v4.10.0" in llms_txt
             assert "submit_feature_request" in llms_txt
-            assert "v4.9.0" in MCP_SERVER_INSTRUCTIONS
+            assert "v4.10.0" in MCP_SERVER_INSTRUCTIONS
 
             init = _mcp_rpc(
                 client,
@@ -705,7 +705,7 @@ def test_e2e_mcp_rest_admin_ui_cli_and_catalog_conformance(tmp_path: Path, monke
                 {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
                 req_id=1,
             )
-            assert init["result"]["serverInfo"]["version"] == "4.9.0"
+            assert init["result"]["serverInfo"]["version"] == "4.10.0"
 
             tools_list = _mcp_rpc(client, "tools/list", {}, req_id=2)["result"]["tools"]
             assert len(tools_list) == 34
@@ -951,7 +951,7 @@ def test_e2e_mcp_rest_admin_ui_cli_and_catalog_conformance(tmp_path: Path, monke
             # 6. Admin UI /admin renders #features, bug feature_area/repro_steps, XSS safety, and valid JS
             html_out = client.get("/admin", headers=sso_hdr).text
             for expected in (
-                "v4.9.0",
+                "v4.10.0",
                 'data-tab="features"',
                 'id="tab-features"',
                 "Open Feature Requests",
@@ -1024,11 +1024,11 @@ def test_e2e_mcp_rest_admin_ui_cli_and_catalog_conformance(tmp_path: Path, monke
 
             # 8. Docs & metadata assertions
             repo_root = Path(__file__).resolve().parent.parent
-            assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.9.0"
-            assert "v0.10.0" in (repo_root / ".github" / "workflows" / "ci-cd.yml").read_text(encoding="utf-8")
+            assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.10.0"
+            assert "v0.11.0" in (repo_root / ".github" / "workflows" / "ci-cd.yml").read_text(encoding="utf-8")
             tech_doc = (repo_root / "agents" / "collab_tech_admin.md").read_text(encoding="utf-8")
             assert "feature_requests" in tech_doc or "submit_feature_request" in tech_doc
-            assert "v4.9.0" in (repo_root / "README.md").read_text(encoding="utf-8")
+            assert "v4.10.0" in (repo_root / "README.md").read_text(encoding="utf-8")
             assert "submit_feature_request" in (repo_root / "skills" / "collab-translate-book" / "SKILL.md").read_text(encoding="utf-8")
     finally:
         store.close()

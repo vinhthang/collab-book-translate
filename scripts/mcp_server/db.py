@@ -63,6 +63,9 @@ SCHEMA_STATEMENTS_COMMON = (
         allowed_agents_json TEXT NOT NULL DEFAULT '[]',
         approval_mode TEXT NOT NULL DEFAULT 'auto',
         proposed_chapters_json TEXT NOT NULL DEFAULT '[]',
+        legal_verified_by TEXT NOT NULL DEFAULT '',
+        legal_verified_at TEXT NOT NULL DEFAULT '',
+        legal_verification_note TEXT NOT NULL DEFAULT '',
         updated_at TEXT NOT NULL
     )
     """,
@@ -363,6 +366,9 @@ class CollabStore:
                         cur.execute("ALTER TABLE books ADD COLUMN IF NOT EXISTS allowed_agents_json TEXT NOT NULL DEFAULT '[]'")
                         cur.execute("ALTER TABLE books ADD COLUMN IF NOT EXISTS approval_mode TEXT NOT NULL DEFAULT 'auto'")
                         cur.execute("ALTER TABLE books ADD COLUMN IF NOT EXISTS proposed_chapters_json TEXT NOT NULL DEFAULT '[]'")
+                        cur.execute("ALTER TABLE books ADD COLUMN IF NOT EXISTS legal_verified_by TEXT NOT NULL DEFAULT ''")
+                        cur.execute("ALTER TABLE books ADD COLUMN IF NOT EXISTS legal_verified_at TEXT NOT NULL DEFAULT ''")
+                        cur.execute("ALTER TABLE books ADD COLUMN IF NOT EXISTS legal_verification_note TEXT NOT NULL DEFAULT ''")
                         cur.execute("ALTER TABLE chapters ADD COLUMN IF NOT EXISTS section_type TEXT NOT NULL DEFAULT 'body'")
                         cur.execute("ALTER TABLE submissions ADD COLUMN IF NOT EXISTS author_ip_hash TEXT NOT NULL DEFAULT ''")
                         cur.execute("ALTER TABLE submissions ADD COLUMN IF NOT EXISTS rounds_history_json TEXT NOT NULL DEFAULT '[]'")
@@ -403,6 +409,9 @@ class CollabStore:
                     conn.execute("ALTER TABLE books ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'auto'")
                 if "proposed_chapters_json" not in book_cols:
                     conn.execute("ALTER TABLE books ADD COLUMN proposed_chapters_json TEXT NOT NULL DEFAULT '[]'")
+                for bcol in ("legal_verified_by", "legal_verified_at", "legal_verification_note"):
+                    if bcol not in book_cols:
+                        conn.execute(f"ALTER TABLE books ADD COLUMN {bcol} TEXT NOT NULL DEFAULT ''")
                 ch_cols = {r["name"] for r in conn.execute("PRAGMA table_info(chapters)").fetchall()}
                 if "section_type" not in ch_cols:
                     conn.execute("ALTER TABLE chapters ADD COLUMN section_type TEXT NOT NULL DEFAULT 'body'")
@@ -773,6 +782,28 @@ class CollabStore:
             raise KeyError(f"Book '{slug}' not found")
         return book
 
+    def set_book_legal_verification(
+        self,
+        *,
+        slug: str,
+        verified_by: str,
+        verification_note: str,
+    ) -> dict[str, Any]:
+        """Persist legal/copyright verification provenance on a book."""
+        now = _utc_iso()
+        self._exec(
+            """
+            UPDATE books
+            SET legal_verified_by = ?, legal_verified_at = ?, legal_verification_note = ?, updated_at = ?
+            WHERE slug = ?
+            """,
+            (verified_by, now, verification_note, now, slug),
+        )
+        book = self.get_book(slug)
+        if book is None:
+            raise KeyError(f"Book '{slug}' not found")
+        return book
+
     def set_book_brief_and_record(
         self,
         *,
@@ -937,6 +968,7 @@ class CollabStore:
         cols = (
             "slug, title, author, source_lang, target_lang, genre, license_id, license_url, "
             "status, access_mode, allowed_agents_json, approval_mode, proposed_chapters_json, "
+            "legal_verified_by, legal_verified_at, legal_verification_note, "
             "glossary_sha, release_tag, release_url, proposed_by, source_filename, updated_at"
         )
         if include_admin_fields:

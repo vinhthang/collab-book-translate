@@ -60,6 +60,8 @@ MAX_IMPORT_CHAPTERS_BATCH = 50
 EVALUATING_STALE_SECONDS = 480.0
 MAX_BUG_BODY_BYTES = 65_536
 MAX_REVIEW_BODY_CHARS = 2_000
+MIN_LEGAL_VERIFICATION_NOTE_CHARS = 20
+MAX_LEGAL_VERIFICATION_NOTE_CHARS = 2_000
 _PROPOSED_CHAPTER_ID_RE = re.compile(r"^ch\d{2,4}$")
 ALLOWED_LICENSES = frozenset(
     {"public-domain", "CC0-1.0", "CC-BY-4.0", "CC-BY-SA-4.0", "owner-permission"}
@@ -718,6 +720,50 @@ def _validate_optional_spec_path(raw: str) -> str:
     return clean
 
 
+def _validate_legal_verification_note(raw: str, *, required: bool) -> str:
+    clean = (raw or "").strip()
+    if required and len(clean) < MIN_LEGAL_VERIFICATION_NOTE_CHARS:
+        raise ServiceError(
+            f"legal_verification_note is required (>= {MIN_LEGAL_VERIFICATION_NOTE_CHARS} chars) when agent_admin verifies a proposal",
+            status_code=400,
+        )
+    if clean and len(clean) > MAX_LEGAL_VERIFICATION_NOTE_CHARS:
+        raise ServiceError(
+            f"legal_verification_note must be at most {MAX_LEGAL_VERIFICATION_NOTE_CHARS} characters",
+            status_code=400,
+        )
+    if clean and detect_prompt_injection(clean):
+        raise ServiceError("legal_verification_note blocked by prompt-injection scanner", status_code=422)
+    return clean
+
+
+def _assert_can_legally_review_book_intake(
+    ctx: AuthContext,
+    book: dict[str, Any],
+    legal_verification_note: str,
+) -> str:
+    """Enforce ADMIN or scoped open-license pending_approval agent_admin legal verification."""
+    assert_agent_admin_or_admin(ctx)
+    if ctx.tier == "ADMIN":
+        return _validate_legal_verification_note(legal_verification_note, required=False)
+    if str(book.get("status") or "") != "pending_approval":
+        raise AuthError(
+            f"agent_admin may only verify books in 'pending_approval' status (got '{book.get('status')}')",
+            status_code=403,
+        )
+    if str(book.get("license_id") or "") not in PUBLIC_CORPUS_LICENSES:
+        raise AuthError(
+            "agent_admin may only verify open-license proposals (owner-permission requires Human ADMIN)",
+            status_code=403,
+        )
+    if str(book.get("access_mode") or "public") != "public":
+        raise AuthError(
+            "agent_admin may not approve or reject restricted-access books",
+            status_code=403,
+        )
+    return _validate_legal_verification_note(legal_verification_note, required=True)
+
+
 def _is_trusted_submitter(ctx: AuthContext) -> bool:
     return _is_coord(ctx)
 
@@ -955,6 +1001,9 @@ class CollabMcpService:
                 "open_chapters": open_cnt,
                 "release_tag": b["release_tag"],
                 "release_url": b["release_url"],
+                "legal_verified_by": str(b.get("legal_verified_by") or ""),
+                "legal_verified_at": str(b.get("legal_verified_at") or ""),
+                "legal_verification_note": str(b.get("legal_verification_note") or ""),
             }
             if is_admin:
                 br = b.get("book_record") or {}
@@ -1052,6 +1101,9 @@ class CollabMcpService:
             "source_lang": book["source_lang"],
             "target_lang": book["target_lang"],
             "genre": book["genre"],
+            "license_id": book["license_id"],
+            "license_url": book["license_url"],
+            "proposed_by": book.get("proposed_by") or "",
             "status": book["status"],
             "approval_mode": book["approval_mode"],
             "source_filename": book.get("source_filename") or "source.md",
@@ -1090,6 +1142,7 @@ class CollabMcpService:
         open_chapters: list[dict[str, Any]] = []
         review_targets: list[dict[str, Any]] = []
         revisions_needed: list[dict[str, Any]] = []
+        books_pending_approval: list[dict[str, Any]] = []
         books_pending_parse: list[dict[str, Any]] = []
         books_pending_seed: list[dict[str, Any]] = []
         open_bug_reports: list[dict[str, Any]] = []
@@ -1126,7 +1179,28 @@ class CollabMcpService:
             ch_status_by_id = {c["chapter_id"]: c["status"] for c in book_chapters}
 
             if is_coord and role in {"all", "agent_admin"}:
-                if b["status"] == "approved_pending_parse":
+                if b["status"] == "pending_approval":
+                    is_open_public = (
+                        str(b.get("license_id") or "") in PUBLIC_CORPUS_LICENSES
+                        and str(b.get("access_mode") or "public") == "public"
+                    )
+                    if ctx.tier == "ADMIN" or is_open_public:
+                        books_pending_approval.append(
+                            {
+                                "slug": slug,
+                                "title": b["title"],
+                                "author": b["author"],
+                                "source_lang": b["source_lang"],
+                                "target_lang": b["target_lang"],
+                                "genre": b["genre"],
+                                "license": b["license_id"],
+                                "license_url": b.get("license_url") or "",
+                                "proposed_by": b.get("proposed_by") or "",
+                                "source_bytes": len((b.get("source_text") or "").encode("utf-8")),
+                                "proposed_chapter_count": len(b.get("proposed_chapters") or []),
+                            }
+                        )
+                elif b["status"] == "approved_pending_parse":
                     books_pending_parse.append(
                         {
                             "slug": slug,
@@ -1224,6 +1298,7 @@ class CollabMcpService:
         paged_reviews = review_targets[eff_offset : eff_offset + eff_limit]
         return {
             "caller": {"tier": ctx.tier, "handle": ctx.handle, "agent_role": ctx.agent_role},
+            "books_pending_approval": books_pending_approval,
             "books_pending_parse": books_pending_parse,
             "books_pending_seed": books_pending_seed,
             "open_chapters": open_chapters,
@@ -3353,11 +3428,15 @@ class CollabMcpService:
         background: bool = False,
         queue_for_parse: bool = False,
         unlock_all_chapters: bool = False,
+        legal_verification_note: str = "",
     ) -> dict[str, Any]:
-        assert_admin(ctx)
+        assert_agent_admin_or_admin(ctx)
         book = self.store.get_book(book_slug)
         if book is None:
             raise ServiceError(f"Book '{book_slug}' not found", status_code=404)
+        if ctx.tier == "ADMIN" and book["status"] in {"published", "completed"}:
+            raise ServiceError(f"Book '{book_slug}' is already {book['status']}", status_code=409)
+        clean_note = _assert_can_legally_review_book_intake(ctx, book, legal_verification_note)
         if book["status"] in {"published", "completed"}:
             raise ServiceError(f"Book '{book_slug}' is already {book['status']}", status_code=409)
 
@@ -3366,6 +3445,12 @@ class CollabMcpService:
                 raise ServiceError(
                     f"Book '{book_slug}' already has accepted chapters",
                     status_code=409,
+                )
+            if clean_note:
+                self.store.set_book_legal_verification(
+                    slug=book_slug,
+                    verified_by=ctx.actor_id,
+                    verification_note=clean_note,
                 )
             self.store.set_book_status(slug=book_slug, status="approved_pending_parse")
             return self.get_book(ctx, book_slug=book_slug)
@@ -3412,6 +3497,12 @@ class CollabMcpService:
                         opened_at=time.time(),
                     )
 
+        if clean_note:
+            self.store.set_book_legal_verification(
+                slug=book_slug,
+                verified_by=ctx.actor_id,
+                verification_note=clean_note,
+            )
         if auto_seed:
             return self.seed_book(
                 ctx,
@@ -3433,12 +3524,19 @@ class CollabMcpService:
         *,
         book_slug: str,
         reason: str = "",
+        legal_verification_note: str = "",
     ) -> dict[str, Any]:
         """Reject a proposed or seed-failed book and hide it from public catalogs."""
-        assert_admin(ctx)
+        assert_agent_admin_or_admin(ctx)
         book = self.store.get_book(book_slug)
         if book is None:
             raise ServiceError(f"Book '{book_slug}' not found", status_code=404)
+        if ctx.tier == "ADMIN" and book["status"] in {"active", "published", "completed"}:
+            raise ServiceError(
+                f"Cannot reject book '{book_slug}' in status '{book['status']}'",
+                status_code=409,
+            )
+        clean_note = _assert_can_legally_review_book_intake(ctx, book, legal_verification_note)
         if book["status"] in {"active", "published", "completed"}:
             raise ServiceError(
                 f"Cannot reject book '{book_slug}' in status '{book['status']}'",
@@ -3450,6 +3548,12 @@ class CollabMcpService:
                     f"Book '{book_slug}' is currently seeding in the background; wait for it to finish before rejecting",
                     status_code=409,
                 )
+        if clean_note:
+            self.store.set_book_legal_verification(
+                slug=book_slug,
+                verified_by=ctx.actor_id,
+                verification_note=clean_note,
+            )
         updated = self.store.set_book_status(slug=book_slug, status="rejected")
         self.git_sync.cleanup_untracked_book_files(slug=book_slug)
         with self._seed_lock:

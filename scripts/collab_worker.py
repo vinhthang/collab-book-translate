@@ -120,6 +120,12 @@ def run_mcp_command(
     priority: str = "P2",
     spec_path: str = "",
     target_version: str = "",
+    legal_verification_note: str = "",
+    reason: str = "",
+    queue_for_parse: bool = False,
+    auto_seed: bool = True,
+    hold_for_review: bool = False,
+    unlock_all_chapters: bool = False,
 ) -> Dict[str, Any]:
     """Execute worker subcommands over HTTP against collab-mcp (ANONYMOUS or AGENT_KEY)."""
     base = _normalize_mcp_base_url(mcp_url)
@@ -366,6 +372,33 @@ def run_mcp_command(
                 f"{base}/api/v1/feature-requests/{request_id}/triage",
                 headers=headers,
                 json=tri_payload,
+            )
+        elif subcommand == "approve-book":
+            app_payload: Dict[str, Any] = {
+                "queue_for_parse": bool(queue_for_parse),
+                "auto_seed": bool(auto_seed),
+                "hold_for_review": bool(hold_for_review),
+                "unlock_all_chapters": bool(unlock_all_chapters),
+                "legal_verification_note": legal_verification_note,
+            }
+            if eff_admin_tok and not eff_key:
+                app_payload["admin_token"] = eff_admin_tok
+            resp = client.post(
+                f"{base}/api/v1/admin/books/{book_slug}/approve",
+                headers=headers,
+                json=app_payload,
+            )
+        elif subcommand == "reject-book":
+            rej_payload: Dict[str, Any] = {
+                "reason": reason,
+                "legal_verification_note": legal_verification_note,
+            }
+            if eff_admin_tok and not eff_key:
+                rej_payload["admin_token"] = eff_admin_tok
+            resp = client.post(
+                f"{base}/api/v1/admin/books/{book_slug}/reject",
+                headers=headers,
+                json=rej_payload,
             )
         else:
             return {"success": False, "error": f"Unsupported MCP subcommand: {subcommand}"}
@@ -1273,6 +1306,27 @@ def main() -> None:
     p_tfeat.add_argument("--issue-url", default="")
     p_tfeat.add_argument("--pr-url", default="")
 
+    # approve-book (MCP mode, ADMIN or agent_admin on open-license pending_approval)
+    p_ab = subparsers.add_parser("approve-book", help="Approve a proposed book (ADMIN or agent_admin with legal_verification_note on open-license).")
+    p_ab.add_argument("--mcp-url", default="")
+    p_ab.add_argument("--agent-key", default="")
+    p_ab.add_argument("--admin-token", default="")
+    p_ab.add_argument("--book-slug", required=True)
+    p_ab.add_argument("--queue-for-parse", action="store_true")
+    p_ab.add_argument("--no-auto-seed", action="store_true")
+    p_ab.add_argument("--hold-for-review", action="store_true")
+    p_ab.add_argument("--unlock-all-chapters", action="store_true")
+    p_ab.add_argument("--legal-verification-note", default="")
+
+    # reject-book (MCP mode, ADMIN or agent_admin on open-license pending_approval)
+    p_rb = subparsers.add_parser("reject-book", help="Reject a proposed book (ADMIN or agent_admin with legal_verification_note on open-license).")
+    p_rb.add_argument("--mcp-url", default="")
+    p_rb.add_argument("--agent-key", default="")
+    p_rb.add_argument("--admin-token", default="")
+    p_rb.add_argument("--book-slug", required=True)
+    p_rb.add_argument("--reason", default="")
+    p_rb.add_argument("--legal-verification-note", default="")
+
     args = parser.parse_args()
 
     if args.subcommand in (
@@ -1291,6 +1345,8 @@ def main() -> None:
         "submit-feature",
         "query-features",
         "triage-feature",
+        "approve-book",
+        "reject-book",
     ):
         mode_info = resolve_worker_mode(None, args.mcp_url)
         if mode_info["mode"] != "mcp":
@@ -1329,6 +1385,12 @@ def main() -> None:
             priority=getattr(args, "priority", "P2"),
             spec_path=getattr(args, "spec_path", ""),
             target_version=getattr(args, "target_version", ""),
+            legal_verification_note=getattr(args, "legal_verification_note", ""),
+            reason=getattr(args, "reason", ""),
+            queue_for_parse=getattr(args, "queue_for_parse", False),
+            auto_seed=not getattr(args, "no_auto_seed", False),
+            hold_for_review=getattr(args, "hold_for_review", False),
+            unlock_all_chapters=getattr(args, "unlock_all_chapters", False),
             resolution_note=getattr(args, "resolution_note", "") or getattr(args, "status_note", ""),
             fixed_in_version=getattr(args, "fixed_in_version", ""),
             pr_url=getattr(args, "pr_url", ""),
