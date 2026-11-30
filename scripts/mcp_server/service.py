@@ -40,6 +40,7 @@ from scripts.mcp_server.auth import (
 )
 from scripts.mcp_server.config import McpServerConfig
 from scripts.mcp_server.db import CollabStore, parse_utc_timestamp
+from scripts.mcp_server.flow_health import compute_flow_health
 from scripts.mcp_server.git_sync import PUBLIC_CORPUS_LICENSES, CollabBooksGitSync, is_public_corpus_book
 from scripts.mcp_server.intake_validation import (
     MAX_FEATURE_TEXT_BYTES,
@@ -3230,6 +3231,76 @@ class CollabMcpService:
 
     def list_agents(self, ctx: AuthContext) -> list[dict[str, Any]]:
         return self.list_agents_with_summary(ctx)["agents"]
+
+    def get_flow_health(self, ctx: AuthContext, *, admin_view: bool = False) -> dict[str, Any]:
+        """Evaluate pipeline stage health and two-tier role-shortage alerts (admin full vs public redacted)."""
+        if admin_view:
+            assert_admin(ctx)
+        else:
+            self._check_read_rate(ctx)
+
+        raw_agents = self.store.list_agents_with_stats()
+        agents, _summary = enrich_and_sort_agents(raw_agents, tracker=self.presence)
+        books = self.store.list_books_summary(include_pending=True, include_admin_fields=False)
+        chapter_counts = self.store.get_book_chapter_counts()
+        submissions = self.store.list_active_submissions_summary()
+
+        if admin_view:
+            bugs = self.store.list_bug_reports(
+                statuses=("open", "accepted", "in_progress", "flagged_security"),
+                include_flagged=True,
+                limit=200,
+            )
+            features = self.store.list_feature_requests(
+                statuses=("open", "under_review", "flagged_security"),
+                include_flagged=True,
+                limit=200,
+            )
+            return compute_flow_health(
+                agents=agents,
+                books=books,
+                chapter_counts=chapter_counts,
+                submissions=submissions,
+                bugs=bugs,
+                features=features,
+                scope="admin",
+                include_details=True,
+            )
+
+        public_books = [
+            b
+            for b in books
+            if bool(b.get("public_corpus", True))
+            and str(b.get("access_mode") or "public").strip().lower() == "public"
+            and str(b.get("status") or "") != "flagged_security"
+        ]
+        public_slugs = {str(b.get("slug") or "") for b in public_books}
+        public_subs = [
+            s
+            for s in submissions
+            if str(s.get("book_slug") or "") in public_slugs
+            and str(s.get("status") or "") != "flagged_security"
+        ]
+        bugs = self.store.list_bug_reports(
+            statuses=("open", "accepted", "in_progress"),
+            include_flagged=False,
+            limit=200,
+        )
+        features = self.store.list_feature_requests(
+            statuses=("open", "under_review"),
+            include_flagged=False,
+            limit=200,
+        )
+        return compute_flow_health(
+            agents=agents,
+            books=public_books,
+            chapter_counts={slug: chapter_counts[slug] for slug in public_slugs if slug in chapter_counts},
+            submissions=public_subs,
+            bugs=bugs,
+            features=features,
+            scope="public",
+            include_details=False,
+        )
 
     def rotate_agent_key(self, ctx: AuthContext, *, identifier: str) -> dict[str, Any]:
         """Rotate an existing agent's 3-word AGENT_KEY and invalidate the old key immediately (ADMIN)."""

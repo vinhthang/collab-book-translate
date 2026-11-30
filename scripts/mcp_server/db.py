@@ -1320,6 +1320,34 @@ class CollabStore:
         )
         return [self._hydrate_submission(r) for r in rows]
 
+    def list_active_submissions_summary(
+        self,
+        *,
+        statuses: tuple[str, ...] = (
+            "pending_review",
+            "pending_admin_approval",
+            "remediation_required",
+            "escalated_to_admin",
+            "flagged_security",
+        ),
+    ) -> list[dict[str, Any]]:
+        """Return lightweight metadata for queued submissions, omitting XML/text blobs."""
+        if not statuses:
+            return []
+        placeholders = ", ".join("?" for _ in statuses)
+        rows = self._exec(
+            f"""
+            SELECT id, book_slug, chapter_id, author_actor_id, author_handle,
+                   status, round_number, max_rounds, created_at, updated_at
+            FROM submissions
+            WHERE status IN ({placeholders})
+            ORDER BY created_at DESC
+            """,
+            tuple(statuses),
+            fetchall=True,
+        )
+        return [dict(r) for r in rows]
+
     def mark_chapter_accepted(
         self,
         *,

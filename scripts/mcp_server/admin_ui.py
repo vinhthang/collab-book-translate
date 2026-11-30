@@ -6,7 +6,8 @@ import html
 from typing import Any, Optional
 
 from scripts.mcp_server.config import McpServerConfig
-from scripts.mcp_server.presence import compute_agent_presence, enrich_and_sort_agents
+from scripts.mcp_server.flow_health import compute_flow_health
+from scripts.mcp_server.presence import compute_agent_presence
 
 STATUS_BADGE_CLASS = {
     "pending_approval": "badge-warn",
@@ -178,6 +179,28 @@ summary { cursor: pointer; color: var(--text-muted); font-size: 0.85rem; }
 .dot-revoked { background: #ef4444; }
 .agent-name { font-weight: 650; color: var(--text); font-size: 0.94rem; }
 .agent-sub { font-size: 0.78rem; color: var(--text-muted); margin-top: 0.14rem; line-height: 1.35; }
+.flow-section { margin: 0.9rem 0 1.25rem; }
+.flow-alerts { display: flex; flex-direction: column; gap: 0.55rem; margin: 0.75rem 0 1rem; }
+.flow-alert { border-radius: 10px; padding: 0.8rem 1rem; border: 1px solid var(--border); display: flex; align-items: flex-start; justify-content: space-between; gap: 0.85rem; flex-wrap: wrap; }
+.flow-alert-critical { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-fg); }
+.flow-alert-warning { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-fg); }
+.flow-alert-info { background: var(--info-bg); border-color: var(--info-border); color: var(--info-fg); }
+.flow-alert-healthy { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok-fg); }
+.flow-alert-meta { font-size: 0.83rem; color: var(--text-soft); margin-top: 0.25rem; }
+.flow-alert-hint { font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem; }
+.flow-role-bar { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; }
+.flow-role-pill { display: inline-flex; align-items: center; gap: 0.45rem; background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 0.28rem 0.75rem; font-size: 0.8rem; color: var(--text-soft); }
+.flow-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 0.65rem; }
+.flow-stage { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 0.85rem; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 0.28rem; transition: border-color 0.12s; width: 100%; }
+.flow-stage:hover { border-color: var(--accent); }
+.flow-stage-critical { border-left: 4px solid var(--danger-border); }
+.flow-stage-warning { border-left: 4px solid var(--warn-border); }
+.flow-stage-human { border-left: 4px solid var(--info-border); }
+.flow-stage-ok { border-left: 4px solid var(--ok-border); }
+.flow-stage-idle { opacity: 0.88; }
+.flow-stage-head { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; font-size: 0.82rem; font-weight: 700; color: var(--text); }
+.flow-stage-stat { font-size: 1.25rem; font-weight: 700; color: var(--text); line-height: 1.1; }
+.flow-stage-sub { font-size: 0.76rem; color: var(--text-muted); line-height: 1.3; }
 @media (max-width: 920px) {
   .console-shell { grid-template-columns: 1fr; }
   .console-sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
@@ -322,8 +345,11 @@ function switchTab(tabName) {
   }
 }
 
-document.querySelectorAll('[data-tab]').forEach(el => {
-  el.addEventListener('click', () => switchTab(el.dataset.tab));
+document.addEventListener('click', (e) => {
+  const tabBtn = e.target.closest('[data-tab]');
+  if (tabBtn && !drawerBackdrop?.contains(tabBtn)) {
+    switchTab(tabBtn.dataset.tab);
+  }
 });
 if (location.hash) {
   switchTab(location.hash.slice(1));
@@ -658,6 +684,86 @@ function renderAgentRowClient(a) {
   );
 }
 
+function renderFlowAlertsClient(data) {
+  const alerts = (data && data.alerts) || [];
+  if (!alerts.length) {
+    return '<div class="flow-alert flow-alert-healthy">' +
+      '<div><strong>Pipeline healthy — all queued stages have active role coverage.</strong>' +
+      '<div class="flow-alert-hint">No missing or offline agent roles are blocking current books or bug queues.</div></div>' +
+      '<span class="badge badge-ok">HEALTHY</span></div>';
+  }
+  return alerts.map(a => {
+    const sev = String(a.severity || 'info');
+    const cls = sev === 'critical' ? 'flow-alert-critical' : (sev === 'warning' ? 'flow-alert-warning' : 'flow-alert-info');
+    const bCls = sev === 'critical' ? 'badge-danger' : (sev === 'warning' ? 'badge-warn' : 'badge-info');
+    const lbl = sev === 'critical' ? 'BLOCKED · CRITICAL' : (sev === 'warning' ? 'PAUSED · OFFLINE' : 'HUMAN ADMIN');
+    const books = (a.affected_books || []).slice(0, 4).map(b => '<code>' + escHtml(b.slug || b.title || '') + '</code> (' + escHtml(b.title || '') + ')').join(', ');
+    const booksLine = books ? '<div class="flow-alert-meta">Affected: ' + books + '</div>' : '';
+    const countsLine = sev === 'info'
+      ? ''
+      : ' · Need &ge;' + Number(a.required_min || 1) + ' <code>' + escHtml(a.required_role || '') + '</code> (active: ' + Number(a.active_count || 0) + ' / registered: ' + Number(a.registered_count || 0) + ')';
+    return '<div class="flow-alert ' + cls + '">' +
+      '<div>' +
+        '<div><span class="badge ' + bCls + '">' + escHtml(lbl) + '</span> <strong>' + escHtml(a.title || '') + '</strong></div>' +
+        '<div class="flow-alert-meta">' + escHtml(a.message || '') + countsLine + '</div>' +
+        booksLine +
+        '<div class="flow-alert-hint">Next: ' + escHtml(a.action_hint || '') + '</div>' +
+      '</div>' +
+      '<button class="btn btn-sec btn-sm" type="button" data-tab="' + escHtml(a.tab || 'overview') + '">Open ' + escHtml(a.tab || 'queue') + ' &rarr;</button>' +
+    '</div>';
+  }).join('');
+}
+
+function renderFlowPipelineClient(data) {
+  const roles = (data && data.roles) || {};
+  const roleDefs = [
+    ['agent_admin', 'agent_admin (intake/parse/seed)'],
+    ['literary', 'literary (contributor + agent_admin)'],
+    ['tech_admin', 'tech_admin (bug fixes)']
+  ];
+  const roleBar = '<div class="flow-role-bar">' +
+    roleDefs.map(([k, lbl]) => {
+      const r = roles[k] || {};
+      const act = Number(r.active || 0);
+      const reg = Number(r.registered || 0);
+      const bCls = act > 0 ? 'badge-ok' : (reg > 0 ? 'badge-warn' : 'badge-danger');
+      return '<span class="flow-role-pill"><span>' + escHtml(lbl) + '</span><span class="badge ' + bCls + '">' + act + ' active / ' + reg + ' reg</span></span>';
+    }).join('') +
+    '<span class="flow-role-pill"><span>Human /admin</span><span class="badge badge-info">SSO</span></span>' +
+  '</div>';
+
+  const stages = (data && data.stages) || [];
+  const cards = stages.map(s => {
+    const st = String(s.status || 'idle');
+    const stCls = st === 'critical' ? 'flow-stage-critical' : (st === 'warning' ? 'flow-stage-warning' : (st === 'human_action' ? 'flow-stage-human' : (st === 'ok' ? 'flow-stage-ok' : 'flow-stage-idle')));
+    const bCls = st === 'critical' ? 'badge-danger' : (st === 'warning' ? 'badge-warn' : (st === 'ok' ? 'badge-ok' : 'badge-info'));
+    const bLbl = st === 'human_action' ? 'human' : st;
+    const roleBit = s.required_role === 'human_admin' ? 'Role: Human /admin' : ('Role: ' + escHtml(s.required_role || '') + ' (' + Number(s.active_eligible || 0) + '/' + Number(s.registered_eligible || 0) + ')');
+    return '<button class="flow-stage ' + stCls + '" type="button" data-tab="' + escHtml(s.tab || 'overview') + '">' +
+      '<div class="flow-stage-head"><span>' + escHtml(s.label || '') + '</span><span class="badge ' + bCls + '">' + escHtml(bLbl) + '</span></div>' +
+      '<div class="flow-stage-stat">' + Number(s.queued_count || 0) + ' <small style="font-size:0.75rem; font-weight:500; color:var(--text-muted);">queued</small></div>' +
+      '<div class="flow-stage-sub">' + escHtml(s.summary || '') + '</div>' +
+      '<div class="flow-stage-sub">' + roleBit + '</div>' +
+    '</button>';
+  }).join('');
+  return roleBar + '<div class="flow-strip">' + cards + '</div>';
+}
+
+async function refreshFlowHealth() {
+  try {
+    const r = await fetch('/admin/api/flow-health');
+    if (!r.ok) return;
+    const d = await r.json();
+    const alertsEl = document.getElementById('flow-alerts-container');
+    if (alertsEl) alertsEl.innerHTML = renderFlowAlertsClient(d);
+    const pipeEl = document.getElementById('flow-pipeline-container');
+    if (pipeEl) pipeEl.innerHTML = renderFlowPipelineClient(d);
+    const stamp = document.getElementById('flow-health-stamp');
+    if (stamp) stamp.textContent = 'Flow status: ' + String(d.overall_status || '').toUpperCase() + ' · updated ' + new Date().toLocaleTimeString();
+  } catch (_e) {}
+}
+document.getElementById('btn-refresh-flow')?.addEventListener('click', refreshFlowHealth);
+
 async function refreshAgentsLive() {
   try {
     const r = await fetch('/admin/api/agents');
@@ -680,10 +786,16 @@ async function refreshAgentsLive() {
 }
 document.getElementById('btn-refresh-agents')?.addEventListener('click', refreshAgentsLive);
 setInterval(() => {
-  const tab = document.getElementById('tab-agents');
-  const autoChk = document.getElementById('chk-agents-autorefresh');
-  if (tab && !tab.classList.contains('hidden') && (!autoChk || autoChk.checked) && !drawerBackdrop?.classList.contains('open') && !document.hidden) {
+  if (drawerBackdrop?.classList.contains('open') || document.hidden) return;
+  const tabAgents = document.getElementById('tab-agents');
+  const autoAgents = document.getElementById('chk-agents-autorefresh');
+  if (tabAgents && !tabAgents.classList.contains('hidden') && (!autoAgents || autoAgents.checked)) {
     refreshAgentsLive();
+  }
+  const tabOverview = document.getElementById('tab-overview');
+  const autoOverview = document.getElementById('chk-overview-autorefresh');
+  if (tabOverview && !tabOverview.classList.contains('hidden') && (!autoOverview || autoOverview.checked)) {
+    refreshFlowHealth();
   }
 }, 10000);
 
@@ -704,6 +816,7 @@ document.getElementById('btn-mint-key')?.addEventListener('click', async () => {
   if (out.ok) {
     showKeyBanner('New 3-word AGENT_KEY minted', out.data);
     refreshAgentsLive();
+    refreshFlowHealth();
   }
 });
 
@@ -823,6 +936,7 @@ document.getElementById('agents-tbody')?.addEventListener('click', async (e) => 
     if (out.ok) {
       showToast('Updated ' + handle + ' to ' + nextRole + '.', 'ok');
       refreshAgentsLive();
+      refreshFlowHealth();
     }
     return;
   }
@@ -880,6 +994,7 @@ document.getElementById('agents-tbody')?.addEventListener('click', async (e) => 
     if (out.ok) {
       showToast('Agent ' + handle + ': ' + out.data.action + '.', 'ok');
       refreshAgentsLive();
+      refreshFlowHealth();
     }
   }
 });
@@ -1577,6 +1692,94 @@ def _render_admin_book_card(b: dict[str, Any], agents: list[dict[str, Any]]) -> 
     </div>"""
 
 
+def _render_flow_alerts_html(flow_health: dict[str, Any]) -> str:
+    alerts = list(flow_health.get("alerts") or [])
+    if not alerts:
+        return (
+            '<div class="flow-alert flow-alert-healthy">'
+            '<div><strong>Pipeline healthy — all queued stages have active role coverage.</strong>'
+            '<div class="flow-alert-hint">No missing or offline agent roles are blocking current books or bug queues.</div></div>'
+            '<span class="badge badge-ok">HEALTHY</span></div>'
+        )
+    parts: list[str] = []
+    for a in alerts:
+        sev = str(a.get("severity") or "info")
+        cls = "flow-alert-critical" if sev == "critical" else ("flow-alert-warning" if sev == "warning" else "flow-alert-info")
+        b_cls = "badge-danger" if sev == "critical" else ("badge-warn" if sev == "warning" else "badge-info")
+        lbl = "BLOCKED · CRITICAL" if sev == "critical" else ("PAUSED · OFFLINE" if sev == "warning" else "HUMAN ADMIN")
+        books_list = [
+            f"<code>{_esc(b.get('slug') or b.get('title') or '')}</code> ({_esc(b.get('title') or '')})"
+            for b in (a.get("affected_books") or [])[:4]
+        ]
+        books_line = f'<div class="flow-alert-meta">Affected: {", ".join(books_list)}</div>' if books_list else ""
+        counts_line = (
+            ""
+            if sev == "info"
+            else (
+                f" &middot; Need &ge;{int(a.get('required_min') or 1)} <code>{_esc(a.get('required_role') or '')}</code> "
+                f"(active: {int(a.get('active_count') or 0)} / registered: {int(a.get('registered_count') or 0)})"
+            )
+        )
+        tab = _esc(a.get("tab") or "overview")
+        parts.append(
+            f'<div class="flow-alert {cls}">'
+            f'<div>'
+            f'<div><span class="badge {b_cls}">{_esc(lbl)}</span> <strong>{_esc(a.get("title") or "")}</strong></div>'
+            f'<div class="flow-alert-meta">{_esc(a.get("message") or "")}{counts_line}</div>'
+            f'{books_line}'
+            f'<div class="flow-alert-hint">Next: {_esc(a.get("action_hint") or "")}</div>'
+            f'</div>'
+            f'<button class="btn btn-sec btn-sm" type="button" data-tab="{tab}">Open {tab} &rarr;</button>'
+            f'</div>'
+        )
+    return "\n".join(parts)
+
+
+def _render_flow_pipeline_html(flow_health: dict[str, Any]) -> str:
+    roles = flow_health.get("roles") or {}
+    role_defs = (
+        ("agent_admin", "agent_admin (intake/parse/seed)"),
+        ("literary", "literary (contributor + agent_admin)"),
+        ("tech_admin", "tech_admin (bug fixes)"),
+    )
+    pills: list[str] = []
+    for k, lbl in role_defs:
+        r = roles.get(k) or {}
+        act = int(r.get("active") or 0)
+        reg = int(r.get("registered") or 0)
+        b_cls = "badge-ok" if act > 0 else ("badge-warn" if reg > 0 else "badge-danger")
+        pills.append(
+            f'<span class="flow-role-pill"><span>{_esc(lbl)}</span>'
+            f'<span class="badge {b_cls}">{act} active / {reg} reg</span></span>'
+        )
+    pills.append('<span class="flow-role-pill"><span>Human /admin</span><span class="badge badge-info">SSO</span></span>')
+
+    cards: list[str] = []
+    for s in flow_health.get("stages") or []:
+        st = str(s.get("status") or "idle")
+        st_cls = (
+            "flow-stage-critical"
+            if st == "critical"
+            else ("flow-stage-warning" if st == "warning" else ("flow-stage-human" if st == "human_action" else ("flow-stage-ok" if st == "ok" else "flow-stage-idle")))
+        )
+        b_cls = "badge-danger" if st == "critical" else ("badge-warn" if st == "warning" else ("badge-ok" if st == "ok" else "badge-info"))
+        b_lbl = "human" if st == "human_action" else st
+        role_bit = (
+            "Role: Human /admin"
+            if s.get("required_role") == "human_admin"
+            else f"Role: {_esc(s.get('required_role') or '')} ({int(s.get('active_eligible') or 0)}/{int(s.get('registered_eligible') or 0)})"
+        )
+        cards.append(
+            f'<button class="flow-stage {st_cls}" type="button" data-tab="{_esc(s.get("tab") or "overview")}">'
+            f'<div class="flow-stage-head"><span>{_esc(s.get("label") or "")}</span><span class="badge {b_cls}">{_esc(b_lbl)}</span></div>'
+            f'<div class="flow-stage-stat">{int(s.get("queued_count") or 0)} <small style="font-size:0.75rem; font-weight:500; color:var(--text-muted);">queued</small></div>'
+            f'<div class="flow-stage-sub">{_esc(s.get("summary") or "")}</div>'
+            f'<div class="flow-stage-sub">{role_bit}</div>'
+            f'</button>'
+        )
+    return f'<div class="flow-role-bar">{"".join(pills)}</div><div class="flow-strip">{"".join(cards)}</div>'
+
+
 def _render_admin_html(
     cfg: McpServerConfig,
     books: list[dict[str, Any]],
@@ -1584,6 +1787,7 @@ def _render_admin_html(
     submissions: Optional[list[dict[str, Any]]] = None,
     bug_reports: Optional[list[dict[str, Any]]] = None,
     feature_requests: Optional[list[dict[str, Any]]] = None,
+    flow_health: Optional[dict[str, Any]] = None,
 ) -> str:
     subs_list = submissions or []
     bugs_list = bug_reports or []
@@ -1697,21 +1901,9 @@ def _render_admin_html(
         f"<tbody>{''.join(ov_rows) if ov_rows else '<tr><td colspan=5>No books indexed.</td></tr>'}</tbody></table>"
     )
 
-    norm_agents: list[dict[str, Any]] = []
+    recomputed: list[dict[str, Any]] = []
     for raw_a in agents:
-        if "connection_state" in raw_a:
-            norm_agents.append(dict(raw_a))
-        else:
-            norm_agents.append(compute_agent_presence(raw_a, live_connections=int(raw_a.get("live_connections") or 0)))
-    enriched_agents, agent_summary = enrich_and_sort_agents(
-        [a for a in norm_agents],
-    )
-    # Preserve pre-computed live_connections when already populated by service
-    live_by_h = {str(a.get("handle") or ""): int(a.get("live_connections") or 0) for a in norm_agents}
-    recomputed = [
-        compute_agent_presence(a, live_connections=live_by_h.get(str(a.get("handle") or ""), 0))
-        for a in norm_agents
-    ]
+        recomputed.append(compute_agent_presence(raw_a, live_connections=int(raw_a.get("live_connections") or 0)))
     recomputed.sort(
         key=lambda a: (
             int(a["presence_rank"]),
@@ -1720,6 +1912,20 @@ def _render_admin_html(
         )
     )
     online_agents_cnt = sum(1 for a in recomputed if a.get("is_online"))
+    eff_flow = flow_health or compute_flow_health(
+        agents=recomputed,
+        books=manage_books,
+        submissions=subs_list,
+        bugs=bugs_list,
+        features=features_list,
+        scope="admin",
+        include_details=True,
+    )
+    flow_alerts_html = _render_flow_alerts_html(eff_flow)
+    flow_pipeline_html = _render_flow_pipeline_html(eff_flow)
+    flow_sum = eff_flow.get("summary") or {}
+    blocker_alert_cnt = int(flow_sum.get("critical_alerts") or 0) + int(flow_sum.get("warning_alerts") or 0)
+    flow_status_upper = str(eff_flow.get("overall_status") or "healthy").upper()
 
     agent_rows: list[str] = []
     for a in recomputed:
@@ -1816,11 +2022,11 @@ def _render_admin_html(
       <div>
         <div class="brand-title">
           <span>Collab Admin</span>
-          <span class="badge badge-info">v4.10.0</span>
+          <span class="badge badge-info">v4.11.0</span>
         </div>
         <div class="brand-sub"><code>{_esc(cfg.public_base_url)}</code></div>
         <nav class="nav-group" aria-label="Admin sections">
-          <button class="nav-item active" type="button" data-tab="overview"><span>Overview</span><span class="nav-count">{len(inbox_items)}</span></button>
+          <button class="nav-item active" type="button" data-tab="overview"><span>Overview</span><span class="nav-count">{blocker_alert_cnt if blocker_alert_cnt else len(inbox_items)}</span></button>
           <button class="nav-item" type="button" data-tab="books"><span>Books</span><span class="nav-count">{len(manage_books)}</span></button>
           <button class="nav-item" type="button" data-tab="submissions"><span>Submissions</span><span class="nav-count">{len(actionable_subs)}</span></button>
           <button class="nav-item" type="button" data-tab="bugs"><span>Bugs</span><span class="nav-count">{len(open_bugs_list)}</span></button>
@@ -1843,8 +2049,17 @@ def _render_admin_html(
         <div class="row-flex">
           <div>
             <h1 style="margin-bottom:0.2rem;">Workspace Overview</h1>
-            <p style="margin:0; color:var(--text-muted); font-size:0.9rem;">Actionable intake, peer review approvals, bug triage, and book progress.</p>
+            <p style="margin:0; color:var(--text-muted); font-size:0.9rem;">Live multi-agent pipeline flow, role coverage blockers, actionable inbox, and book progress.</p>
           </div>
+          <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+            <small id="flow-health-stamp" style="color:var(--text-muted);">Flow status: {_esc(flow_status_upper)}</small>
+            <label class="chk" style="margin:0;"><input id="chk-overview-autorefresh" type="checkbox" checked/> Auto-refresh (10s)</label>
+            <button id="btn-refresh-flow" class="btn btn-sec btn-sm" type="button">Refresh Flow</button>
+          </div>
+        </div>
+        <div class="flow-section">
+          <div id="flow-alerts-container" class="flow-alerts">{flow_alerts_html}</div>
+          <div id="flow-pipeline-container">{flow_pipeline_html}</div>
         </div>
         <div class="kpi-grid">
           <button class="kpi-card" type="button" data-tab="books">
