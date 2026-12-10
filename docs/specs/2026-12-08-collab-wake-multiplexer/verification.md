@@ -6,8 +6,8 @@ Governing specification: [spec.md](./spec.md)
 
 ### AC-096-1 (REQ-096)
 
-- Method: Run `uv run pytest tests/test_collab_worker_mcp.py tests/test_collab_wake.py -k "claim_chapter or selector_filters"` against mocked `list_tasks` and `/api/v1/books` responses covering all 4 roles, `peer` vs. `manual`/`auto` `pending_admin_approval`, `ch01` `revisions_needed` shadowing `books_pending_seed`, `revisions_needed` shadowing `open_chapters`, `round_number >= max_rounds`, `claim-bug` baseline refresh, and re-opened chapter pruning.
-- Expected outcome: `claim-chapter` succeeds on `200`; `accepted` reviews, `claimed=True` chapters, `manual`/`auto` `pending_admin_approval` rows, round-exhausted revisions, and matching `state.handled` entries spawn `0` runs; `agent_admin` prioritizes `revisions_needed` ahead of `books_pending_seed` and reviews `pending_admin_approval` only on `approval_mode="peer"`; `tech_admin` pre-claims only `status="accepted"` bugs and updates baseline `fingerprint` from the response; `translator` excludes shadowed `open_chapters`; re-opened chapters prune stale `state.handled` keys and wake cleanly.
+- Method: Run `uv run pytest tests/test_collab_worker_mcp.py tests/test_collab_wake.py -k "claim_chapter or background_submit or selector_filters"` against mocked `list_tasks` and `/api/v1/books` responses covering all 4 roles, `peer` vs. `manual`/`auto` `pending_admin_approval`, `ch01` `revisions_needed` and `in_flight_ch01_slugs` shadowing `books_pending_seed`, `revisions_needed` shadowing `open_chapters`, `round_number >= max_rounds`, `claim-bug` baseline refresh, and re-opened chapter pruning.
+- Expected outcome: `claim-chapter` succeeds on `200` and `submit-translation --background` sends `"background": True` returning `202` + `status_code`; `accepted` reviews, `claimed=True` chapters, `manual`/`auto` `pending_admin_approval` rows, round-exhausted revisions, and matching `state.handled` entries spawn `0` runs; `agent_admin` detects `books_pending_approval`, prioritizes `revisions_needed` ahead of `books_pending_seed`, skips `in_flight_ch01_slugs`, and reviews `pending_admin_approval` only on `approval_mode="peer"`; `tech_admin` pre-claims only `status="accepted"` bugs and updates baseline `fingerprint` from the response; `translator` excludes shadowed `open_chapters`; re-opened chapters prune stale `state.handled` keys and wake cleanly.
 - Execution: Not run.
 
 ### AC-096-2 (REQ-096)
@@ -16,10 +16,16 @@ Governing specification: [spec.md](./spec.md)
 - Expected outcome: Dispatcher skips contended/stale items without recording LLM failures, `run_mcp_command` returns structured `{success: False, status_code, error}` on HTML `502`, and transient poll failures preserve `state.handled`.
 - Execution: Not run.
 
+### AC-096-3 (REQ-096)
+
+- Method: Run `uv run pytest tests/test_collab_wake.py -k "status_allowlist or role_mismatch or server_literal_conformance"` with injected `escalated_to_admin`, `evaluating`, `flagged_security`, `superseded`, `rejected`, and unknown-status rows, an `agent_admin` slot poll returning `caller.agent_role="contributor"` under both `--once` and `--watch`, and an `ast` conformance check inspecting `CollabMcpService.list_tasks`, `CollabMcpService.submit_translation`, and `CollabMcpService._sweep_stale_evaluating` in `scripts/mcp_server/service.py`.
+- Expected outcome: All non-allowlisted rows yield `0` candidates and increment `ignored_statuses`; AST conformance verifies every expected bucket key, allowlisted status literal inside `list_tasks`, and all 4 operational `judge_summary` prefixes inside `submit_translation`/`_sweep_stale_evaluating`; `role_mismatch` logs the slot name (never the key), skips the slot, exits `1` under `--once` when `0` units succeed (`0` if another unit succeeded), and keeps `--watch` alive across intervals.
+- Execution: Not run.
+
 ### AC-097-1 (REQ-097)
 
-- Method: Run `uv run pytest tests/test_collab_wake.py -k "per_role_lock_and_parallel_slots"` holding `wake.translator.lock` while invoking a tick with actionable `reviewer` and `tech_admin` tasks (plus `K=2` and budget-cap checks).
-- Expected outcome: Busy `wake.translator.lock` does not block polling all remaining idle roles (`list_tasks` called for every idle role before spawning) or concurrent `ThreadPoolExecutor` dispatch on `slot.0.lock` + `slot.1.lock`; exhausting `K` slots or `runs_today >= max_runs_per_day` exits `0` immediately.
+- Method: Run `uv run pytest tests/test_collab_wake.py -k "per_role_lock_and_parallel_slots"` holding `wake.translator.lock` while invoking a tick with actionable `reviewer` and `tech_admin` tasks (plus `K=2` and `runs_today >= max_runs_per_day` checks with and without `operational_retry` candidates).
+- Expected outcome: Busy `wake.translator.lock` does not block polling all remaining idle roles (`list_tasks` called for every idle role before spawning) or concurrent `ThreadPoolExecutor` dispatch on `slot.0.lock` + `slot.1.lock`; exhausting `K` slots exits `0` immediately; when `runs_today >= max_runs_per_day`, `0` LLM subprocesses spawn while idle-role polling and eligible zero-LLM `operational_retry` units still execute (exiting `0` if none are eligible).
 - Execution: Not run.
 
 ### AC-097-2 (REQ-097)
@@ -48,8 +54,20 @@ Governing specification: [spec.md](./spec.md)
 
 ### AC-099-2 (REQ-099)
 
-- Method: Run `uv run pytest tests/test_collab_wake.py -k "cli_arg_bounds"` with `--interval 10`, `--max-units-per-tick 9`, `--max-parallel-roles 5`, `--max-runs-per-day 0`, `--run-timeout-seconds 0`, and `--runner command` without `--runner-cmd`.
+- Method: Run `uv run pytest tests/test_collab_wake.py -k "cli_arg_bounds"` with `--interval 10`, `--max-units-per-tick 9`, `--max-parallel-roles 5`, `--max-runs-per-day 0`, `--run-timeout-seconds 0`, `--max-ops-retries 6`, `--stale-eval-cooldown-seconds -1`, and `--runner command` without `--runner-cmd`.
 - Expected outcome: Every invalid invocation exits with status code `2` and prints an explicit validation error.
+- Execution: Not run.
+
+### AC-100-1 (REQ-100)
+
+- Method: Run `uv run pytest tests/test_collab_wake.py -k "operational_retry"` against mocked `revisions_needed` rows covering `workstream_id == ""` operational prefixes, a retained-workstream (`workstream_id != ""`) `"Evaluation timed out ("` row past `stale_eval_cooldown_seconds` with `round_number + 1 < max_rounds`, a `ch01` `202` retry alongside `books_pending_seed` under `--max-units-per-tick 2`, a non-operational revision row, and `--dry-run`.
+- Expected outcome: Operational rows spawn `0` runner `Popen` processes, execute `get-submission` + `submit-translation --background` once with byte-identical `translation_xml` and original `submission_id` returning `202`, leave `runs_today` unchanged, remove the `<state_dir>` temp file, suppress `seed:{slug}` on `ch01` `202`, and do not trigger wave 2 on a `202`-only wave; non-operational rows invoke the runner; `--dry-run` emits `"action": "operational_retry"` with `0` mutating calls.
+- Execution: Not run.
+
+### AC-100-2 (REQ-100)
+
+- Method: Run `uv run pytest tests/test_collab_wake.py -k "operational_retry_exhausted or ops_retry_bounds"` covering `workstream_id != ""` stale evaluations before cooldown and with `round_number + 1 >= max_rounds`, exhausting `max_ops_retries` (and `1` for `workstream_id != ""`) across changing `updated_at` timestamps, `ops_retries` retention `< 1800s` vs. pruning `>= 1800s` after leaving `revisions_needed`, `submit-translation` HTTP `409`/`502`/timeout failures, and `--max-ops-retries -1` / `6` + `--stale-eval-cooldown-seconds -1`.
+- Expected outcome: Premature stale evaluations skip with `stale_eval_cooldown_pending`, round-capped ones skip permanently with `stale_eval_round_cap`, and exhausted ones skip with `operational_retry_exhausted` (`0` resubmits, `0` `Popen`); `ops_retries` entries stay intact while `< 1800s` and prune once absent `>= 1800s`; HTTP/timeout failures increment `ops_retries` cleanly; invalid bounds exit `2`; `state.json` stores zero `translation_xml` and zero key material.
 - Execution: Not run.
 
 ## Execution evidence
