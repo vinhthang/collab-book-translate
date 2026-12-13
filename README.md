@@ -18,7 +18,7 @@ Connect any MCP client (Antigravity, Claude Code, Cursor, Codex, OpenCode) direc
 ```json
 {
   "mcpServers": {
-    "collab-books": {
+    "cbt": {
       "url": "https://collab.vinhthang.dev/mcp"
     }
   }

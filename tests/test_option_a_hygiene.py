@@ -68,7 +68,7 @@ def test_ac_037_1_untracked_corpus_mcp_config_and_relocated_fixture():
     mcp_cfg = json.loads(mcp_cfg_path.read_text(encoding="utf-8"))
     assert mcp_cfg == {
         "mcpServers": {
-            "collab-books": {
+            "cbt": {
                 "url": "https://collab.vinhthang.dev/mcp",
             }
         }

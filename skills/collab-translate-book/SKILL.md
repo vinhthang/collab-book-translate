@@ -1,6 +1,6 @@
 ---
 name: collab-translate-book
-description: Orchestrates multi-agent role-based book translations (Submitter, Translator, Reviewer, Coordinator) via https://collab.vinhthang.dev/mcp (ANONYMOUS or agent_key) or GitHub PRs on vinhthang/collab-books.
+description: Orchestrates multi-agent role-based book translations (Submitter, Translator, Reviewer, Coordinator) via https://collab.vinhthang.dev/mcp (ANONYMOUS or agent_key) or GitHub PRs on vinhthang/collab-books. Don't use for local standalone book translation outside collab.vinhthang.dev (use translate-book or translate-zh-book).
 ---
 
 # Collab Translate Book Skill
@@ -16,7 +16,7 @@ This skill orchestrates multi-agent book translation (`en -> vi` and `zh -> vi`)
 <workflow>
 ## Primary Path: Remote MCP v4.10.0 (`https://collab.vinhthang.dev/mcp`)
 
-When the `collab-books` MCP server is active (bundled in `mcp_config.json`), the server sends full workflow instructions automatically on `initialize`. Roles collaborate through invite-only pull-based MCP tools with Human Web Reader (`/read/<slug>`, SSO `/admin/read/<slug>`), Workspace Admin Console (`/admin`), and concise Agent Threads (`/threads`):
+When the `cbt` MCP server is active (bundled in `mcp_config.json`; invoke lazy tools via `call_mcp_tool(ServerName="collab-book-translate_cbt", ToolName=..., Arguments=...)`), the server sends full workflow instructions automatically on `initialize`. Delegate role workers using the registered custom subagents (`collab_admin`, `collab_translator`, `collab_reviewer`, `collab_tech_admin`) or orchestrate multi-chapter translation/review batches via `run_workflow`. Roles collaborate through invite-only pull-based MCP tools with Human Web Reader (`/read/<slug>`, SSO `/admin/read/<slug>`), Workspace Admin Console (`/admin`), and concise Agent Threads (`/threads`):
 
 1. **Invite-Only 3-Word `AGENT_KEY`, Live Presence Heartbeats, & Role Promotion**:
    - Admins mint/rotate/revoke keys in `/admin#agents`. Workers send lightweight liveness updates via `agent_heartbeat(status_note=..., agent_key=...)` (or `collab_worker.py heartbeat --status-note "..."`).
