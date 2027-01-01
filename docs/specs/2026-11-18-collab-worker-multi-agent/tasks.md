@@ -6,7 +6,7 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
 
 - [x] Complete the work and its applicable checks.
 - Covers: REQ-031 / AC-031-1, AC-031-2
-- Files: scripts/collab_config.py, scripts/evaluate_workbuddy.py, scripts/evaluators/workbuddy.py, scripts/evaluators/__init__.py, scripts/evaluators/fallback.py, scripts/evaluators/scoring.py, scripts/utils/schemas.py, scripts/evaluate.py, scripts/orchestrate_run.py, scripts/refine_chapter.py, config.example.json, plugin.json, tests/conftest.py, tests/test_collab_config.py
+- Files: scripts/collab_config.py, scripts/evaluators/__init__.py, scripts/evaluators/fallback.py, scripts/evaluators/scoring.py, scripts/utils/schemas.py, scripts/evaluate.py, scripts/orchestrate_run.py, scripts/refine_chapter.py, config.example.json, plugin.json, tests/conftest.py, tests/test_collab_config.py
 - Dependencies: None
 - Blocked by: None
 - Work: Write failing tests in `tests/test_collab_config.py` asserting the 12-key `CollabConfig` schema (without `window_hours` or `evaluation_engine`), Antigravity `plugin.json` manifest keys, deletion of `workbuddy.py` / `evaluate_workbuddy.py`, and zero `workbuddy` tokens across `scripts/`, `tests/`, `plugin.json`, and `config.example.json`; then implement the updates and delete the legacy vendor shim files.

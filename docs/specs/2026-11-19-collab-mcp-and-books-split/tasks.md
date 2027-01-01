@@ -6,7 +6,7 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
 
 - [x] Complete the work and its applicable checks.
 - Covers: REQ-037 / AC-037-1, AC-037-2
-- Files: `.gitignore`, `config.example.json`, `mcp_config.json`, `books/`, `runs/`, `tests/fixtures/runs/scandal-in-bohemia/`, `tests/test_collab_completeness.py`, `tests/test_collab_ledger.py`, `tests/test_option_a_hygiene.py`
+- Files: `.gitignore`, `config.example.json`, `mcp_config.json`, `tests/fixtures/runs/scandal-in-bohemia/`, `tests/test_collab_completeness.py`, `tests/test_collab_ledger.py`, `tests/test_option_a_hygiene.py`
 - Dependencies: None
 - Blocked by: None
 - Work: Write failing hygiene/fixture tests in `tests/test_option_a_hygiene.py`, copy `scandal-in-bohemia` test fixture into `tests/fixtures/runs/scandal-in-bohemia/`, remove tracked `books/` and `runs/` from git, update `.gitignore` and `config.example.json` (`<owner>/collab-books`), and create `mcp_config.json`.
