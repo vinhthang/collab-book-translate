@@ -44,13 +44,13 @@ Governing specification: [spec.md](./spec.md)
 
 - Method: Run `uv run pytest tests/test_collab_wake.py -k "timeout_killpg or missing_runner"` spawning a sleeping process group with `run_timeout_seconds=1` and a missing runner executable.
 - Expected outcome: Timeout kills the entire child process group via `os.killpg`, missing binary records `runner_spawn_error`, failure heartbeat is sent, failure state is persisted, and locks release cleanly.
-- Execution: PASS (2026-12-17) — `uv run pytest tests/test_collab_wake.py -k "timeout_killpg or missing_runner"` -> `1 passed`.
+- Execution: PASS (2026-12-17) — `uv run pytest tests/test_collab_wake.py -k "timeout_killpg or missing_runner"` -> `1 passed`. [Run 1](#run-1--2027-01-02) — PASS (Task 4 Case 1 fix).
 
 ### AC-099-1 (REQ-099)
 
 - Method: Run `uv run pytest tests/test_collab_wake.py -k "default_900s_and_chain_units"` and inspect `docs/deploy/` timer templates.
 - Expected outcome: `--watch` defaults to `900s`, `launchd` uses `StartInterval = 900`, `systemd` timer sets `OnBootSec=1m` and `OnUnitActiveSec=15m`, and `--max-units-per-tick 2` releases wave-1 locks and wakes an idle `reviewer` in wave 2 after `translator` produces `pending_review`.
-- Execution: PASS (2026-12-17) — `uv run pytest tests/test_collab_wake.py -k "default_900s_and_chain_units"` -> `1 passed` (and `docs/deploy/` templates verified).
+- Execution: PASS (2026-12-17) — `uv run pytest tests/test_collab_wake.py -k "default_900s_and_chain_units"` -> `1 passed` (and `docs/deploy/` templates verified). [Run 1](#run-1--2027-01-02) — PASS (Task 4 Case 1 fix).
 
 ### AC-099-2 (REQ-099)
 
@@ -76,6 +76,24 @@ Governing specification: [spec.md](./spec.md)
 - `2026-12-17`: `uv run pytest --ignore=tests/test_collab_tech_admin_watcher.py` (excluding unrelated untracked workspace file) -> `432 passed`, `0 failed`.
 - `2026-12-17`: `ruff check scripts/collab_wake.py` + `prepare_code_review.py` -> `0` in-diff findings, `0` P0/P1 defects.
 - `2026-12-17`: `mutation-guard` on `scripts/collab_wake.py` -> `90.0%` kill rate (`18/20` mutants killed).
+
+### Run 1 — 2027-01-02
+
+- Checked: AC-096-1, AC-096-2, AC-096-3 (REQ-096); AC-097-1, AC-097-2 (REQ-097); AC-098-1, AC-098-2 (REQ-098); AC-099-1, AC-099-2 (REQ-099); AC-100-1, AC-100-2 (REQ-100) — every planned check's tests live in the two files below. AC-098-2 and AC-099-1 also cover the Case 1 fix in [Task 4](./tasks.md#task-4-case-1-fix--installed-unit-timeout-and-runner-failure-output). This is the package's first run in run-record format; the 2026-12-17 bullets above predate it.
+- Command: `uv run pytest tests/test_collab_wake.py tests/test_collab_worker_mcp.py -q` (exit code: `0`)
+- Output excerpt:
+  ```text
+  40 passed, 5 warnings in 3.61s
+  ```
+- Command: `PYTHONDONTWRITEBYTECODE=1 uv run --frozen pytest -q -p no:cacheprovider <tests/test_*.py, split into 4 parallel shards>` (exit code: `0` for every shard)
+- Output excerpt:
+  ```text
+  49 passed, 5 warnings in 13.43s
+  105 passed, 5 warnings in 10.90s
+  161 passed, 5 warnings in 8.37s
+  126 passed, 5 warnings in 11.95s
+  ```
+- Result: AC-096-1 `PASS`, AC-096-2 `PASS`, AC-096-3 `PASS`, AC-097-1 `PASS`, AC-097-2 `PASS`, AC-098-1 `PASS`, AC-098-2 `PASS`, AC-099-1 `PASS`, AC-099-2 `PASS`, AC-100-1 `PASS`, AC-100-2 `PASS` — 441 passed, 0 failed, 0 skipped. Both new regression tests failed before the fix (RED recorded in Task 4).
 
 ## Real-world observations
 
