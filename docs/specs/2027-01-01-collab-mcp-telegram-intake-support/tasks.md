@@ -21,7 +21,7 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
 - Files: `scripts/mcp_server/service.py`, `tests/test_mcp_telegram_intake_support.py` (new)
 - Dependencies: Task 1
 - Blocked by: None
-- Work: Write failing tests first for regex/length `400` rejection, prompt-injection scan input, persistence, `reason.strip()[:2000]` truncation, proposer/`ADMIN` scoping vs `ANONYMOUS`/other-agent redaction, and unchanged `409` reject guards, then update `submit_book_proposal`, `reject_book_proposal`, `list_books`, and `get_book`.
+- Work: Write failing tests first for regex/length `400` rejection, prompt-injection scan input, persistence, `reason.strip()[:2000]` truncation, proposer/`ADMIN` scoping vs `ANONYMOUS`/other-agent redaction (including the `reject_book_proposal` response to a non-proposer `agent_admin`), `rejection_reason` reset on re-approval, and unchanged `409` reject guards, then update `submit_book_proposal`, `reject_book_proposal`, `approve_book_proposal`, `list_books`, and `get_book`.
 - Completion evidence: Not executed.
 
 ## Task 3: Surface
