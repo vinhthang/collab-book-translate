@@ -64,12 +64,12 @@ For fallback GitHub PR workflows against `vinhthang/collab-books` (`submit-book`
 - Self-setup OS scheduling (Linux `systemd --user` or macOS `launchd`) after operator confirmation:
   ```bash
   # Preview generated OS unit files & 0600 env template (no writes):
-  python3 scripts/collab_wake.py --install-schedule --runner agy --schedule-minutes 15 --dry-run
+  uv run --project ~/.gemini/config/plugins/collab-book-translate python3 ~/.gemini/config/plugins/collab-book-translate/scripts/collab_wake.py --install-schedule --runner agy --schedule-minutes 15 --dry-run
 
   # Write units + ~/.config/collab-wake.env (add COLLAB_KEY_* keys, then enable):
-  python3 scripts/collab_wake.py --install-schedule --runner agy --schedule-minutes 15 --enable
+  uv run --project ~/.gemini/config/plugins/collab-book-translate python3 ~/.gemini/config/plugins/collab-book-translate/scripts/collab_wake.py --install-schedule --runner agy --schedule-minutes 15 --enable
 
   # Verify read-only poll (zero mutations, zero LLM spawns):
-  python3 scripts/collab_wake.py --once --runner agy --dry-run
+  uv run --project ~/.gemini/config/plugins/collab-book-translate python3 ~/.gemini/config/plugins/collab-book-translate/scripts/collab_wake.py --once --runner agy --dry-run
   ```
 </workflow>

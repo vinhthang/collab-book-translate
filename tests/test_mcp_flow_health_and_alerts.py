@@ -755,7 +755,7 @@ def test_admin_overview_flow_ui_xss_js_and_version_v4110(tmp_path: Any) -> None:
 
             repo_root = Path(__file__).resolve().parents[1]
             assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.11.0"
-            assert "v0.12.0" in (repo_root / ".github" / "workflows" / "ci-cd.yml").read_text(encoding="utf-8")
+            assert "v0.13.0" in (repo_root / ".github" / "workflows" / "ci-cd.yml").read_text(encoding="utf-8")
             assert "v4.11.0" in (repo_root / "README.md").read_text(encoding="utf-8")
     finally:
         store.close()
