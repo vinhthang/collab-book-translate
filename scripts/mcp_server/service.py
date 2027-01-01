@@ -84,6 +84,18 @@ _SECTION_SORT_RANK = {
 ACTIONABLE_SUBMISSION_STATUSES = frozenset(
     {"pending_review", "pending_admin_approval", "flagged_security", "escalated_to_admin"}
 )
+_FALLBACK_ACTIVE_SUBMISSION_STATUSES = frozenset(
+    {"evaluating", "remediation_required", "pending_review", "pending_admin_approval"}
+)
+
+
+def _submission_last_activity(sub: dict[str, Any]) -> float:
+    """Latest of created_at/updated_at; an unparseable pair counts as active now, so fallback stays blocked."""
+    stamps = [parse_utc_timestamp(str(sub.get(key) or "")) for key in ("created_at", "updated_at")]
+    known = [ts for ts in stamps if ts is not None]
+    return max(known) if known else time.time()
+
+
 _SUBMISSION_SORT_RANK = {
     "pending_review": 0,
     "pending_admin_approval": 1,
@@ -3792,12 +3804,15 @@ class CollabMcpService:
                     continue
                 if (now - float(ch["opened_at"])) < threshold_sec:
                     continue
-                active_subs = [
+                # AC-042-2: only an active submission touched within fallback_hours blocks the fallback;
+                # older drafts are superseded when the fallback translation is accepted.
+                recent_active = [
                     s
                     for s in self.store.list_submissions(book_slug=slug, chapter_id=ch["chapter_id"])
-                    if s["status"] in {"remediation_required", "pending_review", "pending_admin_approval"}
+                    if s["status"] in _FALLBACK_ACTIVE_SUBMISSION_STATUSES
+                    and (now - _submission_last_activity(s)) < threshold_sec
                 ]
-                if active_subs:
+                if recent_active:
                     continue
 
                 try:

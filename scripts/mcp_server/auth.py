@@ -180,7 +180,31 @@ def resolve_auth(
         _record_auth_failure(rate_limiter, cfg, ip_hash)
         raise AuthError("Invalid admin_token", status_code=401)
 
-    # 2. HTTP Authorization: Bearer <token>
+    # 2. Explicit agent_key tool argument. It beats the transport Bearer because MCP client configs
+    # pin one key in the header for every call; a per-call key is the caller's real identity (AC-039-1).
+    if agent_key_arg is not None and agent_key_arg.strip():
+        raw_ak = agent_key_arg.strip()
+        agent = store.get_agent_by_key(raw_ak)
+        if agent is not None:
+            handle = str(agent["handle"])
+            role_arg = _normalize_agent_role(agent.get("role"))
+            store.touch_agent_last_seen(
+                handle,
+                transport=transport,
+                action=action,
+                client_name=client_name,
+            )
+            return AuthContext(
+                tier="AGENT_KEY",
+                actor_id=f"agent:{handle}",
+                handle=handle,
+                client_ip_hash=ip_hash,
+                agent_role=role_arg,
+            )
+        _record_auth_failure(rate_limiter, cfg, ip_hash)
+        raise AuthError("Invalid or unknown agent_key", status_code=401)
+
+    # 3. HTTP Authorization: Bearer <token>
     auth_header = lower.get("authorization", "").strip()
     if auth_header:
         if not auth_header.lower().startswith("bearer "):
@@ -230,29 +254,6 @@ def resolve_auth(
             )
         _record_auth_failure(rate_limiter, cfg, ip_hash)
         raise AuthError("Invalid or unknown Bearer token", status_code=401)
-
-    # 3. Zero-header MCP tool argument agent_key
-    if agent_key_arg is not None and agent_key_arg.strip():
-        raw_ak = agent_key_arg.strip()
-        agent = store.get_agent_by_key(raw_ak)
-        if agent is not None:
-            handle = str(agent["handle"])
-            role_arg = _normalize_agent_role(agent.get("role"))
-            store.touch_agent_last_seen(
-                handle,
-                transport=transport,
-                action=action,
-                client_name=client_name,
-            )
-            return AuthContext(
-                tier="AGENT_KEY",
-                actor_id=f"agent:{handle}",
-                handle=handle,
-                client_ip_hash=ip_hash,
-                agent_role=role_arg,
-            )
-        _record_auth_failure(rate_limiter, cfg, ip_hash)
-        raise AuthError("Invalid or unknown agent_key", status_code=401)
 
     # 4. Caddy Google OAuth2 Forward-Auth header — ONLY honored on /admin* when enabled AND admin_emails configured!
     if cfg.trust_admin_sso_header and request_path.startswith("/admin"):

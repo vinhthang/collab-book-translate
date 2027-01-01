@@ -162,6 +162,59 @@ def test_ac_039_1_three_tier_auth_and_hashed_agent_keys(tmp_path: Path):
     store.close()
 
 
+def test_ac_039_1_agent_key_argument_wins_over_transport_bearer(tmp_path: Path):
+    """An MCP client config may pin one agent's key in the Authorization header for every call;
+    an explicit per-call agent_key must still authenticate as its own agent (AC-039-1)."""
+    cfg = _make_config(tmp_path)
+    store = CollabStore(cfg)
+    store.init_db()
+    pinned_key = store.register_agent(handle="pinned-ops")["agent_key"]
+    store.set_agent_role(handle="pinned-ops", role="tech_admin")
+    caller_key = store.register_agent(handle="river-translator")["agent_key"]
+
+    ctx = resolve_auth(
+        store=store,
+        cfg=cfg,
+        headers={"authorization": f"Bearer {pinned_key}"},
+        request_path="/mcp",
+        agent_key_arg=caller_key,
+    )
+    assert ctx.tier == "AGENT_KEY"
+    assert ctx.actor_id == "agent:river-translator"
+    assert ctx.agent_role == "contributor"
+
+    pinned_row = store.get_agent_by_key(pinned_key)
+    pre_authed = resolve_auth(
+        store=store,
+        cfg=cfg,
+        headers={"authorization": f"Bearer {pinned_key}"},
+        request_path="/mcp",
+        agent_key_arg=caller_key,
+        pre_authenticated_agent=pinned_row,
+    )
+    assert pre_authed.actor_id == "agent:river-translator"
+
+    with pytest.raises(AuthError) as bad_arg:
+        resolve_auth(
+            store=store,
+            cfg=cfg,
+            headers={"authorization": f"Bearer {pinned_key}"},
+            request_path="/mcp",
+            agent_key_arg="not-a-real-key",
+        )
+    assert bad_arg.value.status_code == 401
+
+    blank_arg = resolve_auth(
+        store=store,
+        cfg=cfg,
+        headers={"authorization": f"Bearer {pinned_key}"},
+        request_path="/mcp",
+        agent_key_arg="   ",
+    )
+    assert blank_arg.actor_id == "agent:pinned-ops"
+    store.close()
+
+
 def test_ac_039_2_invalid_tokens_and_spoofed_sso_headers_rejected(tmp_path: Path):
     cfg = _make_config(tmp_path)
     store = CollabStore(cfg)

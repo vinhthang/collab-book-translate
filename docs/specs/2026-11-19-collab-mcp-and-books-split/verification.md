@@ -102,6 +102,19 @@ Governing specification: [spec.md](./spec.md)
   ```
 - Result: AC-037-1 `PASS`, AC-037-2 `PASS`, AC-038-1 `PASS`, AC-038-2 `PASS`, AC-039-1 `PASS`, AC-039-2 `PASS`, AC-040-1 `PASS`, AC-040-2 `PASS`, AC-041-1 `PASS`, AC-041-2 `PASS`, AC-042-1 `PASS`, AC-042-2 `PASS`, AC-043-1 `PASS`, AC-043-2 `PASS` — Full unit/integration suite (`318 passed`) and mutation testing (`90.0%`–`95.0%`) passed cleanly.
 
+### Run 2 — 2027-01-02
+
+- Checked: AC-039-1 (REQ-039), AC-042-2 (REQ-042) — Case 1 fix in [Task 5](./tasks.md#task-5-case-1-fix--per-call-agent_key-identity-and-fallback-skip-age)
+- Command: `PYTHONDONTWRITEBYTECODE=1 uv run --frozen pytest -q -p no:cacheprovider <tests/test_*.py, split into 4 parallel shards>` (exit code: `0` for every shard)
+- Output excerpt:
+  ```text
+  49 passed, 5 warnings in 13.65s
+  105 passed, 5 warnings in 10.98s
+  161 passed, 5 warnings in 8.32s
+  122 passed, 5 warnings in 11.23s
+  ```
+- Result: AC-039-1 `PASS`, AC-042-2 `PASS` — 437 passed, 0 failed, 0 skipped. Both new regression tests failed before the fix (RED recorded in Task 5).
+
 ## Real-world observations
 
 - **2026-11-19 (Live Production Rollout on `arm10` K3s + Dual-Edge Caddy `amd10`/`gce10`, `ADR-0055` commit `249e381`)**:
