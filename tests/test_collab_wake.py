@@ -1630,3 +1630,235 @@ def test_ac_100_1_operational_retry_non_ops_uses_llm_and_ch01_suppresses_wave2_s
     assert ran_items == ["revise:sub-real-defect"]
     assert summary["waves"] == 2
 
+
+def test_agy_runner_argv_and_role_mapping(tmp_path: Path, monkeypatch):
+    """--runner agy builds role-aware shell=False argv and integrates cleanly with run_tick."""
+    expected_agents = {
+        "tech_admin": "collab_tech_admin",
+        "agent_admin": "collab_admin",
+        "reviewer": "collab_reviewer",
+        "translator": "collab_translator",
+    }
+    for role, expected_agent in expected_agents.items():
+        argv = wake_mod.build_runner_argv(
+            "agy",
+            "",
+            "solve task",
+            role=role,
+            agy_mode="auto",
+            run_timeout_seconds=1200,
+        )
+        assert argv == [
+            "agy",
+            "--agent",
+            expected_agent,
+            "--mode",
+            "auto",
+            "--print-timeout",
+            "1200s",
+            "-p",
+            "solve task",
+        ]
+
+    # Empty/unknown role omits --agent cleanly
+    argv_no_role = wake_mod.build_runner_argv("agy", "", "solve task", role="", agy_mode="accept-edits", run_timeout_seconds=600)
+    assert argv_no_role == ["agy", "--mode", "accept-edits", "--print-timeout", "600s", "-p", "solve task"]
+
+    with pytest.raises(ValueError, match="agy_mode"):
+        wake_mod.build_runner_argv("agy", "", "solve task", role="tech_admin", agy_mode="invalid")
+
+    parser = wake_mod.build_parser()
+    parsed = parser.parse_args(["--once", "--runner", "agy", "--agy-mode", "accept-edits"])
+    assert parsed.runner == "agy"
+    assert parsed.agy_mode == "accept-edits"
+
+    # End-to-end dispatch passes role-mapped --agent into _run_subprocess_runner
+    _configure_role_env(monkeypatch, {"tech_admin": "k-tech"})
+    captured_argvs: list[list[str]] = []
+
+    def fake_mcp(**kwargs):
+        if kwargs["subcommand"] == "list-tasks":
+            t = _empty_tasks(role="tech_admin", handle="agent-24f9")
+            if not captured_argvs:
+                t["accepted_bug_reports"] = [{"id": "bug-agy-1", "status": "accepted", "title": "Fix parse", "updated_at": "2026-12-17T00:00:00Z"}]
+            return t
+        return {"success": True, "status_code": 200}
+
+    def fake_runner(argv, env, **kwargs):
+        captured_argvs.append(list(argv))
+        return 0, "", ""
+
+    monkeypatch.setattr(wake_mod, "run_mcp_command", fake_mcp)
+    monkeypatch.setattr(wake_mod, "_run_subprocess_runner", fake_runner)
+
+    rc, _summary = wake_mod.run_tick(
+        mcp_url="http://testserver",
+        state_dir=tmp_path / "state",
+        max_units_per_tick=1,
+        max_parallel_roles=1,
+        max_runs_per_day=10,
+        run_timeout_seconds=900,
+        runner="agy",
+        runner_cmd="",
+        agy_mode="auto",
+        dry_run=False,
+    )
+    assert rc == 0
+    assert len(captured_argvs) == 1
+    assert captured_argvs[0][:7] == [
+        "agy",
+        "--agent",
+        "collab_tech_admin",
+        "--mode",
+        "auto",
+        "--print-timeout",
+        "900s",
+    ]
+    assert captured_argvs[0][7] == "-p"
+
+
+def test_install_schedule_linux_and_macos_self_setup(tmp_path: Path, capsys):
+    """--install-schedule renders Linux systemd or macOS launchd files + 0600 env template safely."""
+    linux_dir = tmp_path / "systemd_user"
+    env_file = tmp_path / "collab-wake.env"
+
+    # 1. Dry-run writes zero files
+    rc_dry = wake_mod.main(
+        [
+            "--install-schedule",
+            "--platform",
+            "linux",
+            "--runner",
+            "agy",
+            "--agy-mode",
+            "auto",
+            "--schedule-minutes",
+            "4",
+            "--install-dir",
+            str(linux_dir),
+            "--env-file",
+            str(env_file),
+            "--dry-run",
+        ]
+    )
+    assert rc_dry == 0
+    dry_out = json.loads(capsys.readouterr().out)
+    assert dry_out["platform"] == "linux"
+    assert dry_out["dry_run"] is True
+    assert not linux_dir.exists()
+    assert not env_file.exists()
+
+    # 2. Live Linux write creates service, timer, and 0600 env template
+    rc_linux = wake_mod.main(
+        [
+            "--install-schedule",
+            "--platform",
+            "linux",
+            "--runner",
+            "agy",
+            "--agy-mode",
+            "auto",
+            "--schedule-minutes",
+            "4",
+            "--install-dir",
+            str(linux_dir),
+            "--env-file",
+            str(env_file),
+        ]
+    )
+    assert rc_linux == 0
+    linux_out = json.loads(capsys.readouterr().out)
+    assert linux_out["env_file_created"] is True
+    svc_text = (linux_dir / "collab-wake.service").read_text(encoding="utf-8")
+    tmr_text = (linux_dir / "collab-wake.timer").read_text(encoding="utf-8")
+    assert "--runner agy" in svc_text
+    assert "--agy-mode auto" in svc_text
+    assert f"EnvironmentFile={env_file}" in svc_text
+    assert "OnUnitActiveSec=4m" in tmr_text
+    assert (env_file.stat().st_mode & 0o777) == 0o600
+    env_text = env_file.read_text(encoding="utf-8")
+    for var_name in ("COLLAB_MCP_URL", "COLLAB_KEY_TECH_ADMIN", "COLLAB_KEY_ADMIN", "COLLAB_KEY_REVIEWER", "COLLAB_KEY_TRANSLATOR"):
+        assert var_name in env_text
+
+    # 3. Existing non-empty env_file must NOT be clobbered on re-run
+    env_file.write_text("COLLAB_KEY_TECH_ADMIN=my-real-key\n", encoding="utf-8")
+    rc_again = wake_mod.main(
+        [
+            "--install-schedule",
+            "--platform",
+            "linux",
+            "--runner",
+            "claude",
+            "--schedule-minutes",
+            "15",
+            "--install-dir",
+            str(linux_dir),
+            "--env-file",
+            str(env_file),
+        ]
+    )
+    assert rc_again == 0
+    again_out = json.loads(capsys.readouterr().out)
+    assert again_out["env_file_created"] is False
+    assert env_file.read_text(encoding="utf-8") == "COLLAB_KEY_TECH_ADMIN=my-real-key\n"
+    assert "--runner claude" in (linux_dir / "collab-wake.service").read_text(encoding="utf-8")
+
+    # 4. macOS launchd plist generation
+    mac_dir = tmp_path / "LaunchAgents"
+    rc_mac = wake_mod.main(
+        [
+            "--install-schedule",
+            "--platform",
+            "macos",
+            "--runner",
+            "codex",
+            "--schedule-minutes",
+            "10",
+            "--install-dir",
+            str(mac_dir),
+            "--env-file",
+            str(env_file),
+        ]
+    )
+    assert rc_mac == 0
+    mac_out = json.loads(capsys.readouterr().out)
+    assert mac_out["platform"] == "macos"
+    plist_text = (mac_dir / "com.vinhthang.collab-wake.plist").read_text(encoding="utf-8")
+    assert "<integer>600</integer>" in plist_text
+    assert "<string>codex</string>" in plist_text
+    assert str(env_file) in plist_text
+
+    # 5. Invalid --schedule-minutes rejected
+    parser = wake_mod.build_parser()
+    with pytest.raises(SystemExit):
+        args_bad = parser.parse_args(["--install-schedule", "--schedule-minutes", "0"])
+        wake_mod.validate_args(parser, args_bad)
+
+
+def test_wake_self_setup_doc_conformance():
+    """Verify /llms.txt, SKILL.md, and README.md advertise real collab_wake.py flags and runners."""
+    from scripts.mcp_server.app import _render_llms_txt
+    from scripts.mcp_server.config import load_mcp_server_config
+
+    cfg = load_mcp_server_config()
+    llms_txt = _render_llms_txt(cfg)
+    skill_md = (wake_mod.REPO_ROOT / "skills/collab-translate-book/SKILL.md").read_text(encoding="utf-8")
+    readme_md = (wake_mod.REPO_ROOT / "README.md").read_text(encoding="utf-8")
+
+    parser = wake_mod.build_parser()
+    option_strings = {opt for action in parser._actions for opt in action.option_strings}
+    runner_action = next(a for a in parser._actions if "--runner" in a.option_strings)
+    runner_choices = set(runner_action.choices or [])
+
+    required_flags = ("--install-schedule", "--runner", "--dry-run", "--schedule-minutes")
+    for flag in required_flags:
+        assert flag in option_strings, f"Parser missing documented flag {flag}"
+    for runner_name in ("agy", "claude", "codex", "command"):
+        assert runner_name in runner_choices, f"Parser missing documented runner {runner_name}"
+
+    for doc_name, content in (("llms.txt", llms_txt), ("SKILL.md", skill_md), ("README.md", readme_md)):
+        assert "scripts/collab_wake.py" in content, f"{doc_name} missing scripts/collab_wake.py"
+        assert "--install-schedule" in content, f"{doc_name} missing --install-schedule"
+        assert "--runner" in content, f"{doc_name} missing --runner"
+        for runner_name in ("agy", "claude", "codex"):
+            assert runner_name in content, f"{doc_name} missing runner '{runner_name}'"

@@ -121,3 +121,17 @@ cp config.example.json config.json
 python3 scripts/collab_worker.py list-tasks --role translator --gh-user vinhthang
 python3 scripts/collab_sweep.py
 ```
+
+### Mode C: Autonomous Zero-LLM Wakeup & Self-Setup (`scripts/collab_wake.py`)
+
+Keep one or more roles (`tech_admin`, `agent_admin`, `reviewer`, `translator`) awake on Linux (`systemd --user`) or macOS (`launchd`) with **0 LLM tokens while idle**, spawning `agy`, `claude`, `codex`, or a custom `command` only when actionable work exists:
+
+```bash
+# 1. Generate OS timer/plist + ~/.config/collab-wake.env (chmod 0600)
+python3 scripts/collab_wake.py --install-schedule --runner agy --schedule-minutes 15 --dry-run
+python3 scripts/collab_wake.py --install-schedule --runner agy --schedule-minutes 15
+
+# 2. Add 1..4 role keys (COLLAB_KEY_TECH_ADMIN / _ADMIN / _REVIEWER / _TRANSLATOR) to ~/.config/collab-wake.env
+# 3. Verify read-only poll, then enable the OS timer (or pass --enable in step 1):
+python3 scripts/collab_wake.py --once --runner agy --env-file ~/.config/collab-wake.env --dry-run
+```

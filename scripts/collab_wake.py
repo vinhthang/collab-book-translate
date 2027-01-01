@@ -28,6 +28,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape as _xml_escape
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -54,6 +55,7 @@ ROLE_SLOTS: tuple[dict[str, Any], ...] = (
         "required_agent_role": "tech_admin",
         "list_tasks_role": "tech_admin",
         "agent_file": "agents/collab_tech_admin.md",
+        "agy_agent": "collab_tech_admin",
     },
     {
         "role": "agent_admin",
@@ -61,6 +63,7 @@ ROLE_SLOTS: tuple[dict[str, Any], ...] = (
         "required_agent_role": "agent_admin",
         "list_tasks_role": "all",
         "agent_file": "agents/collab_admin.md",
+        "agy_agent": "collab_admin",
     },
     {
         "role": "reviewer",
@@ -68,6 +71,7 @@ ROLE_SLOTS: tuple[dict[str, Any], ...] = (
         "required_agent_role": None,
         "list_tasks_role": "reviewer",
         "agent_file": "agents/collab_reviewer.md",
+        "agy_agent": "collab_reviewer",
     },
     {
         "role": "translator",
@@ -75,8 +79,12 @@ ROLE_SLOTS: tuple[dict[str, Any], ...] = (
         "required_agent_role": None,
         "list_tasks_role": "translator",
         "agent_file": "agents/collab_translator.md",
+        "agy_agent": "collab_translator",
     },
 )
+
+VALID_AGY_MODES: frozenset[str] = frozenset({"accept-edits", "auto", "plan"})
+DEFAULT_ENV_FILE: Path = Path.home() / ".config/collab-wake.env"
 
 ROLE_SLOT_BY_NAME: dict[str, dict[str, Any]] = {slot["role"]: slot for slot in ROLE_SLOTS}
 
@@ -773,12 +781,40 @@ def build_isolated_env(
     return clean
 
 
-def build_runner_argv(runner: str, runner_cmd: str, prompt: str) -> list[str]:
-    """Construct shell=False argv for claude, codex, or command runner."""
+def build_runner_argv(
+    runner: str,
+    runner_cmd: str,
+    prompt: str,
+    *,
+    role: str = "",
+    agy_mode: str = "auto",
+    run_timeout_seconds: int = 900,
+) -> list[str]:
+    """Construct shell=False argv for claude, codex, agy, or command runner."""
     if runner == "claude":
         return ["claude", "-p", prompt]
     if runner == "codex":
         return ["codex", "exec", prompt]
+    if runner == "agy":
+        if agy_mode not in VALID_AGY_MODES:
+            raise ValueError(
+                f"Unsupported agy_mode '{agy_mode}'; expected one of {sorted(VALID_AGY_MODES)}"
+            )
+        argv = ["agy"]
+        agy_agent = str(ROLE_SLOT_BY_NAME.get(role, {}).get("agy_agent") or "").strip()
+        if agy_agent:
+            argv.extend(["--agent", agy_agent])
+        argv.extend(
+            [
+                "--mode",
+                agy_mode,
+                "--print-timeout",
+                f"{int(run_timeout_seconds)}s",
+                "-p",
+                prompt,
+            ]
+        )
+        return argv
     if runner == "command":
         parts = shlex.split(runner_cmd)
         if not parts:
@@ -1112,6 +1148,7 @@ def execute_candidate(
     quarantine_ttl_seconds: int,
     in_flight_ch01_slugs: set[str],
     in_flight_lock: threading.Lock,
+    agy_mode: str = "auto",
 ) -> dict[str, Any]:
     """Execute one claimed/selected candidate (either operational_retry or headless LLM runner)."""
     role = slot["role"]
@@ -1275,7 +1312,14 @@ def execute_candidate(
     store.update(lambda s: s.__setitem__("runs_today", int(s.get("runs_today", 0)) + 1))
 
     prompt = build_prompt(candidate)
-    argv = build_runner_argv(runner, runner_cmd, prompt)
+    argv = build_runner_argv(
+        runner,
+        runner_cmd,
+        prompt,
+        role=role,
+        agy_mode=agy_mode,
+        run_timeout_seconds=run_timeout_seconds,
+    )
     child_env = build_isolated_env(
         os.environ,
         active_role_key=agent_key,
@@ -1390,6 +1434,7 @@ def run_tick(
     quarantine_ttl_seconds: int = 21600,
     runner: str = "claude",
     runner_cmd: str = "",
+    agy_mode: str = "auto",
     dry_run: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Run one wake tick (up to max_units_per_tick across concurrent waves)."""
@@ -1574,6 +1619,7 @@ def run_tick(
                         store=store,
                         runner=runner,
                         runner_cmd=runner_cmd,
+                        agy_mode=agy_mode,
                         run_timeout_seconds=run_timeout_seconds,
                         max_item_fails=max_item_fails,
                         quarantine_ttl_seconds=quarantine_ttl_seconds,
@@ -1628,6 +1674,7 @@ def run_watch_loop(
     quarantine_ttl_seconds: int = 21600,
     runner: str = "claude",
     runner_cmd: str = "",
+    agy_mode: str = "auto",
     dry_run: bool = False,
     max_ticks: int | None = None,
     sleep_fn: Callable[[int], None] = time.sleep,
@@ -1650,6 +1697,7 @@ def run_watch_loop(
                 quarantine_ttl_seconds=quarantine_ttl_seconds,
                 runner=runner,
                 runner_cmd=runner_cmd,
+                agy_mode=agy_mode,
                 dry_run=dry_run,
             )
             if rc != 0:
@@ -1663,12 +1711,295 @@ def run_watch_loop(
 
 
 # ---------------------------------------------------------------------------
+# Self-Setup Schedule Installer & Env Loader (Linux systemd / macOS launchd)
+# ---------------------------------------------------------------------------
+
+
+def _load_env_file(env_path: Path) -> None:
+    """Load simple KEY=VALUE lines from an env file into os.environ (without overriding existing vars)."""
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        clean_k = key.strip()
+        clean_v = val.strip().strip("'\"")
+        if clean_k and clean_k not in os.environ:
+            os.environ[clean_k] = clean_v
+
+
+def _resolve_platform(platform: str) -> str:
+    if platform in ("linux", "macos"):
+        return platform
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+def _render_env_template(mcp_url: str) -> str:
+    clean_url = _normalize_mcp_base_url(mcp_url)
+    return (
+        "# Collab Books Wake Multiplexer role keys (chmod 0600 — never commit).\n"
+        f"COLLAB_MCP_URL={clean_url}\n"
+        "# Uncomment 1..4 admin-minted 3-word AGENT_KEYs (use distinct keys for reviewer vs translator):\n"
+        "# COLLAB_KEY_TECH_ADMIN=word1-word2-word3\n"
+        "# COLLAB_KEY_ADMIN=word1-word2-word3\n"
+        "# COLLAB_KEY_REVIEWER=word1-word2-word3\n"
+        "# COLLAB_KEY_TRANSLATOR=word1-word2-word3\n"
+    )
+
+
+def _render_wake_cli_args(
+    *,
+    mcp_url: str,
+    runner: str,
+    runner_cmd: str,
+    agy_mode: str,
+    max_units_per_tick: int,
+    max_parallel_roles: int,
+    run_timeout_seconds: int,
+    env_file: Path | None = None,
+) -> list[str]:
+    args = [
+        "scripts/collab_wake.py",
+        "--once",
+        "--mcp-url",
+        _normalize_mcp_base_url(mcp_url),
+        "--max-units-per-tick",
+        str(max_units_per_tick),
+        "--max-parallel-roles",
+        str(max_parallel_roles),
+        "--run-timeout-seconds",
+        str(run_timeout_seconds),
+        "--runner",
+        runner,
+    ]
+    if runner == "agy":
+        args.extend(["--agy-mode", agy_mode])
+    if runner == "command" and runner_cmd:
+        args.extend(["--runner-cmd", runner_cmd])
+    if env_file is not None:
+        args.extend(["--env-file", str(env_file)])
+    return args
+
+
+def _render_linux_units(
+    *,
+    repo_dir: Path,
+    env_file: Path,
+    mcp_url: str,
+    runner: str,
+    runner_cmd: str,
+    agy_mode: str,
+    schedule_minutes: int,
+    max_units_per_tick: int,
+    max_parallel_roles: int,
+    run_timeout_seconds: int,
+) -> dict[str, str]:
+    venv_py = repo_dir / ".venv/bin/python3"
+    py_exec = str(venv_py) if venv_py.is_file() else sys.executable
+    cli_args = _render_wake_cli_args(
+        mcp_url=mcp_url,
+        runner=runner,
+        runner_cmd=runner_cmd,
+        agy_mode=agy_mode,
+        max_units_per_tick=max_units_per_tick,
+        max_parallel_roles=max_parallel_roles,
+        run_timeout_seconds=run_timeout_seconds,
+    )
+    exec_cmd = " ".join(shlex.quote(tok) for tok in [py_exec, *cli_args])
+    timeout_start = max(120, run_timeout_seconds + 120)
+    service = (
+        "[Unit]\n"
+        "Description=Collab Books Zero-LLM Wake Multiplexer (single tick)\n"
+        "After=network-online.target\n"
+        "Wants=network-online.target\n\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        f"WorkingDirectory={repo_dir}\n"
+        f"Environment=HOME={Path.home()}\n"
+        f"Environment=PATH={Path.home() / '.local/bin'}:/usr/local/bin:/usr/bin:/bin\n"
+        f"EnvironmentFile={env_file}\n"
+        f"ExecStart={exec_cmd}\n"
+        f"TimeoutStartSec={timeout_start}\n"
+        "Nice=5\n"
+    )
+    timer = (
+        "[Unit]\n"
+        f"Description=Run Collab Books Zero-LLM Wake Multiplexer every {schedule_minutes} minute(s)\n\n"
+        "[Timer]\n"
+        "OnBootSec=1m\n"
+        f"OnUnitActiveSec={schedule_minutes}m\n"
+        "RandomizedDelaySec=15s\n"
+        "Unit=collab-wake.service\n"
+        "Persistent=true\n\n"
+        "[Install]\n"
+        "WantedBy=timers.target\n"
+    )
+    return {
+        "collab-wake.service": service,
+        "collab-wake.timer": timer,
+    }
+
+
+def _render_macos_plist(
+    *,
+    repo_dir: Path,
+    env_file: Path,
+    mcp_url: str,
+    runner: str,
+    runner_cmd: str,
+    agy_mode: str,
+    schedule_minutes: int,
+    max_units_per_tick: int,
+    max_parallel_roles: int,
+    run_timeout_seconds: int,
+) -> dict[str, str]:
+    venv_py = repo_dir / ".venv/bin/python3"
+    py_exec = str(venv_py) if venv_py.is_file() else sys.executable
+    cli_args = _render_wake_cli_args(
+        mcp_url=mcp_url,
+        runner=runner,
+        runner_cmd=runner_cmd,
+        agy_mode=agy_mode,
+        max_units_per_tick=max_units_per_tick,
+        max_parallel_roles=max_parallel_roles,
+        run_timeout_seconds=run_timeout_seconds,
+        env_file=env_file,
+    )
+    prog_xml = "\n".join(f"        <string>{_xml_escape(tok)}</string>" for tok in [py_exec, *cli_args])
+    interval_sec = int(schedule_minutes) * 60
+    plist = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+        '<plist version="1.0">\n'
+        "<dict>\n"
+        "    <key>Label</key>\n"
+        "    <string>com.vinhthang.collab-wake</string>\n\n"
+        "    <key>WorkingDirectory</key>\n"
+        f"    <string>{_xml_escape(str(repo_dir))}</string>\n\n"
+        "    <key>ProgramArguments</key>\n"
+        "    <array>\n"
+        f"{prog_xml}\n"
+        "    </array>\n\n"
+        "    <key>RunAtLoad</key>\n"
+        "    <true/>\n\n"
+        "    <key>StartInterval</key>\n"
+        f"    <integer>{interval_sec}</integer>\n\n"
+        "    <key>StandardOutPath</key>\n"
+        "    <string>/tmp/collab-wake.stdout.log</string>\n\n"
+        "    <key>StandardErrorPath</key>\n"
+        "    <string>/tmp/collab-wake.stderr.log</string>\n"
+        "</dict>\n"
+        "</plist>\n"
+    )
+    return {"com.vinhthang.collab-wake.plist": plist}
+
+
+def install_schedule(
+    *,
+    platform: str = "auto",
+    mcp_url: str = "https://collab.vinhthang.dev",
+    runner: str = "claude",
+    runner_cmd: str = "",
+    agy_mode: str = "auto",
+    schedule_minutes: int = 15,
+    max_units_per_tick: int = 2,
+    max_parallel_roles: int = 2,
+    run_timeout_seconds: int = 900,
+    env_file: Path = DEFAULT_ENV_FILE,
+    install_dir: Path | None = None,
+    repo_dir: Path = REPO_ROOT,
+    dry_run: bool = False,
+    enable: bool = False,
+) -> dict[str, Any]:
+    """Generate (and optionally enable) Linux systemd or macOS launchd wake schedules."""
+    eff_platform = _resolve_platform(platform)
+    if eff_platform == "linux":
+        target_dir = install_dir if install_dir is not None else (Path.home() / ".config/systemd/user")
+        rendered = _render_linux_units(
+            repo_dir=repo_dir,
+            env_file=env_file,
+            mcp_url=mcp_url,
+            runner=runner,
+            runner_cmd=runner_cmd,
+            agy_mode=agy_mode,
+            schedule_minutes=schedule_minutes,
+            max_units_per_tick=max_units_per_tick,
+            max_parallel_roles=max_parallel_roles,
+            run_timeout_seconds=run_timeout_seconds,
+        )
+        next_steps = [
+            f"Edit {env_file} and add your 3-word COLLAB_KEY_* role key(s)",
+            "systemctl --user daemon-reload && systemctl --user enable --now collab-wake.timer",
+        ]
+    else:
+        target_dir = install_dir if install_dir is not None else (Path.home() / "Library/LaunchAgents")
+        rendered = _render_macos_plist(
+            repo_dir=repo_dir,
+            env_file=env_file,
+            mcp_url=mcp_url,
+            runner=runner,
+            runner_cmd=runner_cmd,
+            agy_mode=agy_mode,
+            schedule_minutes=schedule_minutes,
+            max_units_per_tick=max_units_per_tick,
+            max_parallel_roles=max_parallel_roles,
+            run_timeout_seconds=run_timeout_seconds,
+        )
+        plist_path = target_dir / "com.vinhthang.collab-wake.plist"
+        next_steps = [
+            f"Edit {env_file} and add your 3-word COLLAB_KEY_* role key(s)",
+            f"launchctl load -w {plist_path}",
+        ]
+
+    written_files = [str(target_dir / name) for name in rendered]
+    env_created = False
+    enabled_ok = False
+
+    if not dry_run:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for name, content in rendered.items():
+            (target_dir / name).write_text(content, encoding="utf-8")
+
+        if not env_file.exists() or env_file.stat().st_size == 0:
+            env_file.parent.mkdir(parents=True, exist_ok=True)
+            env_file.write_text(_render_env_template(mcp_url), encoding="utf-8")
+            os.chmod(env_file, 0o600)
+            env_created = True
+
+        if enable:
+            if eff_platform == "linux":
+                subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+                subprocess.run(["systemctl", "--user", "enable", "--now", "collab-wake.timer"], check=True)
+                enabled_ok = True
+            else:
+                plist_path = target_dir / "com.vinhthang.collab-wake.plist"
+                subprocess.run(["launchctl", "load", "-w", str(plist_path)], check=True)
+                enabled_ok = True
+
+    return {
+        "platform": eff_platform,
+        "dry_run": dry_run,
+        "runner": runner,
+        "schedule_minutes": schedule_minutes,
+        "env_file": str(env_file),
+        "env_file_created": env_created,
+        "files": written_files,
+        "enabled": enabled_ok,
+        "next_steps": next_steps,
+    }
+
+
+# ---------------------------------------------------------------------------
 # CLI Argument Parsing & Validation (REQ-099)
 # ---------------------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Zero-LLM 15-minute wake multiplexer & per-role idle dispatcher for collab-mcp."
+        description="Zero-LLM wake multiplexer, per-role idle dispatcher, and OS scheduler self-setup for collab-mcp."
     )
     parser.add_argument(
         "--mcp-url",
@@ -1680,10 +2011,25 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(DEFAULT_STATE_DIR),
         help="Directory for state.json and flock files (default: ~/.local/state/collab-wake).",
     )
+    parser.add_argument(
+        "--env-file",
+        default="",
+        help="Optional env file with COLLAB_MCP_URL and COLLAB_KEY_* (loaded on tick or created by --install-schedule).",
+    )
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--once", action="store_true", default=True, help="Run a single tick and exit (default).")
     mode_group.add_argument("--watch", action="store_true", default=False, help="Run continuously every --interval seconds.")
+    mode_group.add_argument(
+        "--install-schedule",
+        action="store_true",
+        default=False,
+        help="Generate Linux systemd --user or macOS launchd wake schedule + 0600 env template.",
+    )
     parser.add_argument("--interval", type=int, default=900, help="Watch poll interval in seconds (>= 60, default 900).")
+    parser.add_argument("--schedule-minutes", type=int, default=15, help="OS timer cadence in minutes for --install-schedule (>= 1, default 15).")
+    parser.add_argument("--platform", choices=["auto", "linux", "macos"], default="auto", help="Target OS for --install-schedule.")
+    parser.add_argument("--install-dir", default="", help="Override unit/plist output directory for --install-schedule.")
+    parser.add_argument("--enable", action="store_true", default=False, help="With --install-schedule, immediately enable/load the OS timer.")
     parser.add_argument("--max-units-per-tick", type=int, default=2, help="Max dispatched units per tick (1..4, default 2).")
     parser.add_argument("--max-parallel-roles", type=int, default=2, help="Max concurrent role slots K (1..4, default 2).")
     parser.add_argument("--max-runs-per-day", type=int, default=40, help="Daily LLM runner cap (>= 1, default 40).")
@@ -1692,15 +2038,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stale-eval-cooldown-seconds", type=int, default=300, help="Cooldown before retrying retained-workstream stale evaluations (>= 0, default 300).")
     parser.add_argument("--max-item-fails", type=int, default=2, help="Consecutive failures before quarantine (>= 1, default 2).")
     parser.add_argument("--quarantine-ttl-seconds", type=int, default=21600, help="Quarantine duration in seconds (>= 0, default 21600).")
-    parser.add_argument("--runner", choices=["claude", "codex", "command"], default="claude", help="Headless CLI runner adapter.")
+    parser.add_argument("--runner", choices=["claude", "codex", "agy", "command"], default="claude", help="Headless CLI runner adapter.")
     parser.add_argument("--runner-cmd", default="", help="Command argv string (required when --runner command).")
-    parser.add_argument("--dry-run", action="store_true", help="Read-only poll; print selected candidates JSON and exit.")
+    parser.add_argument("--agy-mode", choices=sorted(VALID_AGY_MODES), default="auto", help="Execution mode when --runner agy (default: auto).")
+    parser.add_argument("--dry-run", action="store_true", help="Read-only poll or schedule preview; performs zero mutations.")
     return parser
 
 
 def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.interval < 60:
         parser.error("--interval must be >= 60")
+    if args.schedule_minutes < 1:
+        parser.error("--schedule-minutes must be >= 1")
     if not (1 <= args.max_units_per_tick <= 4):
         parser.error("--max-units-per-tick must be between 1 and 4")
     if not (1 <= args.max_parallel_roles <= 4):
@@ -1727,6 +2076,30 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     validate_args(parser, args)
 
+    if args.install_schedule:
+        env_path = Path(args.env_file).expanduser() if args.env_file else DEFAULT_ENV_FILE
+        install_dir = Path(args.install_dir).expanduser() if args.install_dir else None
+        out = install_schedule(
+            platform=args.platform,
+            mcp_url=args.mcp_url,
+            runner=args.runner,
+            runner_cmd=args.runner_cmd,
+            agy_mode=args.agy_mode,
+            schedule_minutes=args.schedule_minutes,
+            max_units_per_tick=args.max_units_per_tick,
+            max_parallel_roles=args.max_parallel_roles,
+            run_timeout_seconds=args.run_timeout_seconds,
+            env_file=env_path,
+            install_dir=install_dir,
+            dry_run=args.dry_run,
+            enable=args.enable,
+        )
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.env_file:
+        _load_env_file(Path(args.env_file).expanduser())
+
     state_dir = Path(args.state_dir).expanduser()
     if args.watch:
         run_watch_loop(
@@ -1743,6 +2116,7 @@ def main(argv: list[str] | None = None) -> int:
             quarantine_ttl_seconds=args.quarantine_ttl_seconds,
             runner=args.runner,
             runner_cmd=args.runner_cmd,
+            agy_mode=args.agy_mode,
             dry_run=args.dry_run,
         )
         return 0
@@ -1760,6 +2134,7 @@ def main(argv: list[str] | None = None) -> int:
         quarantine_ttl_seconds=args.quarantine_ttl_seconds,
         runner=args.runner,
         runner_cmd=args.runner_cmd,
+        agy_mode=args.agy_mode,
         dry_run=args.dry_run,
     )
     print(json.dumps(summary, indent=2, ensure_ascii=False))

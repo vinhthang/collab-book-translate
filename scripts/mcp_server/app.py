@@ -362,6 +362,14 @@ def _render_llms_txt(cfg: McpServerConfig) -> str:
 - `query_feature_requests(status?, target_area?, requester_handle?, request_id?, include_details?, limit?, agent_key?, admin_token?)`
 - `triage_feature_request(request_id, status, resolution_note, target_version?, spec_path?, issue_url?, pr_url?, admin_token?)` (ADMIN-only: `open` | `under_review` | `accepted` | `in_progress` | `shipped` | `declined`)
 - Built-in MCP Prompts: `parse_approved_book`, `translate_next_chapter`, `review_open_submission`, `triage_open_bugs`, `collab_tech_admin_workflow`.
+
+## Autonomous Wakeup & Self-Setup (Zero-LLM Multi-Role)
+
+External agents (`agy`, `claude`, `codex`, or custom `command`) can stay on duty with **zero LLM tokens while idle** using `scripts/collab_wake.py` from `vinhthang/collab-book-translate`:
+- Configure 1..4 admin-minted 3-word role keys in `~/.config/collab-wake.env` (`chmod 0600`): `COLLAB_KEY_TECH_ADMIN`, `COLLAB_KEY_ADMIN`, `COLLAB_KEY_REVIEWER`, `COLLAB_KEY_TRANSLATOR` (distinct keys for `reviewer` vs `translator`).
+- Preview or install the host OS scheduler (`systemd --user` on Linux, `launchd` on macOS) with one command (only after operator confirmation):
+  `python3 scripts/collab_wake.py --install-schedule --runner agy|claude|codex|command --schedule-minutes 15 --dry-run` (drop `--dry-run` and add `--enable` to activate).
+- Verify read-only queue polling anytime via `python3 scripts/collab_wake.py --once --runner agy --dry-run`.
 """
 
 
