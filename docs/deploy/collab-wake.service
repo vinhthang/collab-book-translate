@@ -1,0 +1,20 @@
+# Linux systemd user service for single-instance 15-minute wake multiplexer (REQ-099).
+# Install:
+#   1. Create ~/.config/collab-wake.env (chmod 0600) with COLLAB_MCP_URL and COLLAB_KEY_* role keys.
+#   2. Replace %h/github/collab-book-translate below if your checkout lives elsewhere.
+#   3. mkdir -p ~/.config/systemd/user
+#   4. cp docs/deploy/collab-wake.service docs/deploy/collab-wake.timer ~/.config/systemd/user/
+#   5. systemctl --user daemon-reload && systemctl --user enable --now collab-wake.timer
+
+[Unit]
+Description=Collab Books Zero-LLM Wake Multiplexer (single tick)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/github/collab-book-translate
+EnvironmentFile=%h/.config/collab-wake.env
+ExecStart=/usr/bin/env uv run python3 scripts/collab_wake.py --once --max-units-per-tick 2 --max-parallel-roles 2 --runner claude
+TimeoutStartSec=1860
+Nice=5

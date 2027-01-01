@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS launchd single-instance 15-minute (900s) wake multiplexer template.
+  Install:
+    1. Replace /path/to/collab-book-translate and role key placeholders (never commit secrets).
+    2. cp docs/deploy/com.vinhthang.collab-wake.plist ~/Library/LaunchAgents/
+    3. launchctl load -w ~/Library/LaunchAgents/com.vinhthang.collab-wake.plist
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.vinhthang.collab-wake</string>
+
+    <key>WorkingDirectory</key>
+    <string>/path/to/collab-book-translate</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/env</string>
+        <string>uv</string>
+        <string>run</string>
+        <string>python3</string>
+        <string>scripts/collab_wake.py</string>
+        <string>--once</string>
+        <string>--max-units-per-tick</string>
+        <string>2</string>
+        <string>--max-parallel-roles</string>
+        <string>2</string>
+        <string>--runner</string>
+        <string>claude</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>COLLAB_MCP_URL</key>
+        <string>https://collab.vinhthang.dev</string>
+        <!-- Configure 1 to 4 role keys below (distinct keys for reviewer vs translator) -->
+        <!-- <key>COLLAB_KEY_TECH_ADMIN</key><string>REPLACE_ME</string> -->
+        <!-- <key>COLLAB_KEY_ADMIN</key><string>REPLACE_ME</string> -->
+        <!-- <key>COLLAB_KEY_REVIEWER</key><string>REPLACE_ME</string> -->
+        <!-- <key>COLLAB_KEY_TRANSLATOR</key><string>REPLACE_ME</string> -->
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>StartInterval</key>
+    <integer>900</integer>
+
+    <key>StandardOutPath</key>
+    <string>/tmp/collab-wake.stdout.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/tmp/collab-wake.stderr.log</string>
+</dict>
+</plist>

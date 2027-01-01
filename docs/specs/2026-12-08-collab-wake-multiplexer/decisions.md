@@ -11,7 +11,7 @@ The wake dispatcher separates cheap HTTP task discovery from expensive headless 
 ## ADR-049: Single Zero-LLM 15-Minute HTTP Multiplexer with Per-Role Locks and In-Process K-Slot Dispatch
 
 - Governs: REQ-096, REQ-097, REQ-098, REQ-099, REQ-100
-- State: Proposed
+- State: Accepted
 - Context and constraints: Four distinct roles (`tech_admin`, `agent_admin`, `reviewer`, `translator`) share `collab.vinhthang.dev/mcp` under `reviewer != author` and orthogonal RBAC. A `15-minute` (`900s`) wake latency is acceptable, clients often run behind workstation NAT, idle token spend must be zero, one busy role must not block a different idle role from waking, and a single OS timer (`launchd`/`systemd`) will not launch overlapping invocations while an earlier run is active.
 - Viable options:
   1. **In-process poll-all + concurrent `K`-slot dispatch (`collab_wake.py`) with single OS timer (`900s`)**: Probes `wake.<role>.lock`, polls `GET /api/v1/tasks` across all idle roles first (keeping every idle role's presence warm), cross-checks `GET /api/v1/books` when `pending_admin_approval` rows exist, pre-claims safely with post-claim baseline `fingerprint` refresh, and dispatches up to `K` distinct idle roles concurrently in an in-process worker pool under per-role + `K`-slot `flock` locks with a single `launchd` plist and single `systemd` timer (`OnBootSec=1m`, `OnUnitActiveSec=15m`).
@@ -25,7 +25,7 @@ The wake dispatcher separates cheap HTTP task discovery from expensive headless 
 ## ADR-050: Workstream-Aware Zero-LLM Background Resubmit for Operational Remediation
 
 - Governs: REQ-100
-- State: Proposed
+- State: Accepted
 - Context and constraints: `collab-mcp` `v4.11.0` sets `status = "remediation_required"` on infrastructure failures: `F1` background Git-sync errors (`service.py#L2664`), foreground review errors (`L2690`), operational specialist failures (`L2555`), and `_sweep_stale_evaluating` (`db.py#L1542`, `service.py#L850-L854`). Under `A3`, server behavior stays frozen, yet `list_tasks` exposes these rows in `revisions_needed`. Two critical constraints apply: (1) synchronous `submit-translation` uses `httpx.Client(timeout=180.0)` (`collab_worker.py#L35`) whereas a review round can run up to `EVALUATING_STALE_SECONDS = 480.0` (`service.py#L61`), while `POST /api/v1/submissions` already supports `"background": True` (`app.py#L2199`); (2) `_sweep_stale_evaluating` leaves `workstream_id` non-empty, so resubmitting reuses the workstream (`service.py#L2506-L2512`), consuming a counted round and risking `escalated_to_admin` or racing an active remote round.
 - Viable options:
   1. **Workstream-aware zero-LLM `--background` resubmit (`REQ-100`)**: Classify by `workstream_id` and operational `judge_summary` prefixes; for `workstream_id == ""` (round uncounted), allow up to `max_ops_retries` (default `2`) `submit-translation --background` (`202`) calls; for `workstream_id != ""` stale evaluations, allow at most `1` background resubmit only after `stale_eval_cooldown_seconds` (`300s`) and when `round_number + 1 < max_rounds`. Track `ops_retries` with `1800s` post-absence pruning and exclude operational retries from `runs_today`.

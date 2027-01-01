@@ -2,8 +2,8 @@
 
 - Feature ID: 2026-12-08-collab-wake-multiplexer
 - Type: enhancement
-- Status: Planning
-- First entered In-Testing: Never
+- Status: In-Testing
+- First entered In-Testing: 2026-12-17
 - Related specifications: Builds on [2026-11-18-collab-worker-multi-agent](../2026-11-18-collab-worker-multi-agent/spec.md), [2026-11-27-collab-mcp-tech-admin-bug-workflow](../2026-11-27-collab-mcp-tech-admin-bug-workflow/spec.md), [2026-11-27-collab-mcp-agent-live-presence-and-readability](../2026-11-27-collab-mcp-agent-live-presence-and-readability/spec.md), [2026-11-30-collab-mcp-agent-admin-legal-book-approval](../2026-11-30-collab-mcp-agent-admin-legal-book-approval/spec.md), [2026-11-30-collab-mcp-flow-health-and-role-alerts](../2026-11-30-collab-mcp-flow-health-and-role-alerts/spec.md)
 
 ## Problem and source intent
@@ -135,3 +135,4 @@ Follow-up specs (not authored here under `A3`):
 - `2026-12-08`: `Planning` — Owner approved `15-minute` (`900s`) zero-server-change cadence and authorized authoring and pushing `docs/specs/2026-12-08-collab-wake-multiplexer/` (`REQ-096..REQ-099`, `ADR-049`).
 - `2026-12-10`: `Planning` — Owner-confirmed in-place amendment per `spec-review` P0/P1/P2 findings and decisions `A1`–`A3` (`A1`: poll-all + in-process `K`-slot concurrency with single OS timer; `A2`: `pending_admin_approval` gated on `approval_mode == "peer"` via `GET /api/v1/books`; `A3`: client-only on `v4.11.0`, no server/plugin version bump).
 - `2026-12-10`: `Planning` — In-place amendment adding code-review findings `F1`–`F8` and applying `spec-review` P1/P2 fixes under `A3`: `REQ-096` `--background` + allowlist + `--once`/`--watch` `role_mismatch` + AST conformance test (`AC-096-3`), `REQ-097` LLM-only `runs_today` gating, `REQ-099` synchronous-only wave-2 chaining, and `REQ-100` (`ADR-050`) `workstream_id`-aware operational resubmit (`--background`, cooldown + round margin, `1800s` `ops_retries` pruning). Gates re-validated.
+- `2026-12-17`: `In-Testing` — Implemented Tasks 1–3 (`scripts/collab_worker.py`, `scripts/collab_wake.py`, `docs/deploy/*`, `tests/test_collab_worker_mcp.py`, `tests/test_collab_wake.py`) with strict TDD; all 11 AC checks, 35 targeted tests, 432 repo tests, `ruff` (0 in-diff findings), and `mutation-guard` (90.0%, 18/20 killed) passed. Server and `v4.11.0` metadata remain unchanged per `A3`.

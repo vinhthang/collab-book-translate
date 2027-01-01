@@ -126,6 +126,7 @@ def run_mcp_command(
     auto_seed: bool = True,
     hold_for_review: bool = False,
     unlock_all_chapters: bool = False,
+    background: bool = False,
 ) -> Dict[str, Any]:
     """Execute worker subcommands over HTTP against collab-mcp (ANONYMOUS or AGENT_KEY)."""
     base = _normalize_mcp_base_url(mcp_url)
@@ -168,6 +169,14 @@ def run_mcp_command(
             resp = client.get(
                 f"{base}/api/v1/books/{book_slug}/chapters/{chapter}",
                 headers=headers,
+            )
+        elif subcommand == "claim-chapter":
+            if not book_slug or not chapter:
+                return {"success": False, "error": "--book-slug and --chapter are required"}
+            resp = client.post(
+                f"{base}/api/v1/books/{book_slug}/chapters/{chapter}/claim",
+                headers=headers,
+                json={},
             )
         elif subcommand == "get-book-source":
             resp = client.get(
@@ -265,6 +274,8 @@ def run_mcp_command(
                 payload["revision_token"] = revision_token
             if rebuttals_file:
                 payload["rebuttals"] = json.loads(Path(rebuttals_file).read_text(encoding="utf-8"))
+            if background:
+                payload["background"] = True
             resp = client.post(f"{base}/api/v1/submissions", headers=headers, json=payload)
         elif subcommand == "submit-review":
             rf = Path(review_file)
@@ -403,18 +414,32 @@ def run_mcp_command(
         else:
             return {"success": False, "error": f"Unsupported MCP subcommand: {subcommand}"}
 
-        data = resp.json() if resp.content else {}
+        data: dict[str, Any] = {}
+        if resp.content:
+            try:
+                parsed = resp.json()
+                data = parsed if isinstance(parsed, dict) else {"data": parsed}
+            except ValueError:
+                snippet = (resp.text or "").strip()[:500]
+                return {
+                    "success": False,
+                    "status_code": resp.status_code,
+                    "error": snippet or f"Non-JSON HTTP {resp.status_code} response",
+                }
         if resp.status_code >= 400:
-            return {
+            err_out: dict[str, Any] = {
                 "success": False,
                 "status_code": resp.status_code,
                 **data,
             }
+            if "error" not in err_out:
+                err_out["error"] = f"HTTP {resp.status_code}"
+            return err_out
         if subcommand == "get-chapter" and output_file and "source_xml" in data:
             Path(output_file).write_text(str(data["source_xml"]), encoding="utf-8")
         if subcommand == "get-book-source" and output_file and "source_text" in data:
             Path(output_file).write_text(str(data["source_text"]), encoding="utf-8")
-        return {"success": True, **data}
+        return {"success": True, "status_code": resp.status_code, **data}
     finally:
         if close_after:
             client.close()
@@ -1113,6 +1138,13 @@ def main() -> None:
     p_getc.add_argument("--chapter", required=True)
     p_getc.add_argument("--output-file")
 
+    # claim-chapter (MCP mode)
+    p_cch = subparsers.add_parser("claim-chapter", help="Claim an open chapter exclusively on collab-mcp.")
+    p_cch.add_argument("--mcp-url", default="")
+    p_cch.add_argument("--agent-key", default="")
+    p_cch.add_argument("--book-slug", required=True)
+    p_cch.add_argument("--chapter", required=True)
+
     # get-book-source (MCP mode)
     p_gets = subparsers.add_parser("get-book-source", help="Fetch full raw manuscript source from collab-mcp.")
     p_gets.add_argument("--mcp-url", default="")
@@ -1208,6 +1240,7 @@ def main() -> None:
     p_trans.add_argument("--revision-token")
     p_trans.add_argument("--rebuttals-file")
     p_trans.add_argument("--claim", action="store_true")
+    p_trans.add_argument("--background", action="store_true")
     p_trans.add_argument("--config")
 
     # submit-review
@@ -1332,6 +1365,7 @@ def main() -> None:
     if args.subcommand in (
         "register-agent",
         "get-chapter",
+        "claim-chapter",
         "get-book-source",
         "submit-book-parse",
         "import-translations",
@@ -1444,6 +1478,7 @@ def main() -> None:
                 offset=getattr(args, "offset", 0),
                 section_type=getattr(args, "section_type", ""),
                 include_matter=not getattr(args, "no_matter", False),
+                background=getattr(args, "background", False),
             )
             print(json.dumps(res, indent=2, ensure_ascii=False))
             if not res.get("success"):
