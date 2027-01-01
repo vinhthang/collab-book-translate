@@ -513,6 +513,99 @@ def test_ac_041_2_exhausting_max_rounds_escalates_and_blocks_further_rounds(tmp_
     store.close()
 
 
+def test_ac_042_2_fallback_skips_only_recent_active_submissions(tmp_path: Path):
+    """AC-042-2: starved fallback skips a chapter only while its claim is unexpired or an active
+    submission is younger than fallback_hours; `evaluating` counts as active."""
+    from datetime import datetime, timedelta, timezone
+
+    cfg, store, rs_client, svc = _build_env(tmp_path)
+    app = create_app(cfg=cfg, service=svc)
+    admin_hdr = {"authorization": f"Bearer {cfg.collab_admin_token}"}
+    md_book = "".join(
+        f"# Chapter {n}: Part {n}\n\nLine {n} of the quiet story by the river.\n\n" for n in range(1, 5)
+    )
+
+    with TestClient(app) as client:
+        assert client.post(
+            "/api/v1/books/propose",
+            json={
+                "slug": "river-tale",
+                "title": "River Tale",
+                "author": "Test Writer",
+                "source_lang": "en",
+                "target_lang": "vi",
+                "genre": "fiction",
+                "license": "public-domain",
+                "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+                "source_filename": "river_tale.md",
+                "source_text": md_book,
+            },
+        ).status_code == 201
+
+        def _translated(chapter_id: str) -> dict[str, Any]:
+            src = store.get_chapter("river-tale", chapter_id)["source_xml"]
+            return {
+                "translationXml": src.replace(
+                    "</original>",
+                    f"</original>\n<translate>\nĐoạn {chapter_id} của câu chuyện êm đềm bên bờ sông xanh.\n</translate>",
+                ),
+                "finalTxt": f"Đoạn {chapter_id} của câu chuyện êm đềm bên bờ sông xanh.\n",
+                "additions": {"proposals": []},
+                "engineUsed": "gemini",
+            }
+
+        assert client.post(
+            "/api/v1/admin/books/river-tale/approve", headers=admin_hdr, json={"auto_seed": False}
+        ).status_code == 200
+        rs_client.next_translate_result = _translated("ch01")
+        assert client.post("/api/v1/admin/books/river-tale/seed", headers=admin_hdr).status_code == 200
+        assert store.get_chapter("river-tale", "ch02")["status"] == "open"
+
+        stale_iso = (datetime.now(timezone.utc) - timedelta(hours=48)).isoformat()
+        for chapter_id in ("ch02", "ch03", "ch04"):
+            store._exec(
+                "UPDATE chapters SET opened_at = ? WHERE book_slug = ? AND chapter_id = ?",
+                (time.time() - 72 * 3600, "river-tale", chapter_id),
+            )
+        for chapter_id, status, is_stale in (
+            ("ch02", "remediation_required", True),
+            ("ch03", "evaluating", False),
+            ("ch04", "remediation_required", False),
+        ):
+            sub = store.create_submission(
+                book_slug="river-tale",
+                chapter_id=chapter_id,
+                author_actor_id="agent:slow-bot",
+                author_handle="slow-bot",
+                engine_model="test",
+                status=status,
+                round_number=1,
+                max_rounds=3,
+                workstream_id="",
+                revision_token_sha256="",
+                translation_xml="",
+                final_txt="",
+                additions={"proposals": []},
+                open_findings=[],
+                security_flags=[],
+            )
+            if is_stale:
+                store._exec(
+                    "UPDATE submissions SET created_at = ?, updated_at = ? WHERE id = ?",
+                    (stale_iso, stale_iso, sub["id"]),
+                )
+
+        rs_client.next_translate_result = _translated("ch02")
+        rs_client.calls.clear()
+        run = client.post("/api/v1/admin/fallback/run", headers=admin_hdr)
+        assert run.status_code == 200
+        assert run.json() == {"translated_chapters": ["river-tale/ch02"], "errors": []}
+        assert [c[1]["chapter_id"] for c in rs_client.calls if c[0] == "translate_chapter"] == ["ch02"]
+        assert store.get_chapter("river-tale", "ch03")["status"] == "open"
+        assert store.get_chapter("river-tale", "ch04")["status"] == "open"
+    store.close()
+
+
 def test_ac_042_intake_seed_starved_fallback_git_sync_and_release_compile(tmp_path: Path):
     cfg, store, rs_client, svc = _build_env(tmp_path)
     app = create_app(cfg=cfg, service=svc)

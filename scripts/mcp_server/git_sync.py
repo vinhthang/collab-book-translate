@@ -410,9 +410,17 @@ class CollabBooksGitSync:
                         f"feat({slug}): accept {chapter_id} via collab-mcp ({translator_handle})",
                     ]
                 )
-                if self._has_origin():
-                    self._run_git(["push", "origin", "main"])
+            # A prior attempt may have committed and then failed to push; its retry stages nothing,
+            # so push whenever HEAD is ahead of origin/main, not only after a fresh commit.
+            if self._has_origin() and (staged_out or self._has_unpushed_commits()):
+                self._run_git(["push", "origin", "main"])
             return self._current_head_sha()
+
+    def _has_unpushed_commits(self) -> bool:
+        try:
+            return int(self._run_git(["rev-list", "--count", "origin/main..HEAD"]) or "0") > 0
+        except subprocess.CalledProcessError:
+            return True
 
     def _cleanup_untracked_from_books_repo(self, *, slug: str) -> None:
         repo_dir = self._cfg.books_repo_dir

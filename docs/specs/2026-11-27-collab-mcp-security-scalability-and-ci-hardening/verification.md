@@ -38,7 +38,7 @@ Governing specification: [spec.md](./spec.md)
 
 - Method: Run `.venv/bin/pytest tests/test_mcp_v480_hardening.py -k req_084` simulating `git push` failure during acceptance, `transaction()` exception rollback, and HTTP `500` on release upload.
 - Expected outcome: Git push failure leaves DB un-accepted, exceptions roll back atomically, and upload failure raises `httpx.HTTPStatusError`.
-- Execution: [Run 1](#run-1--2026-11-27) — PASS.
+- Execution: [Run 1](#run-1--2026-11-27) — PASS; [Run 3](#run-3--2027-01-02) — PASS (background mode and push retry).
 
 ### AC-085-1 (REQ-085)
 
@@ -97,6 +97,19 @@ Governing specification: [spec.md](./spec.md)
     - `scripts/mcp_server/git_sync.py`: **90.0% (`9/10` killed)**
     - `scripts/mcp_server/app.py`: `40.0%` (`6/15` killed; capped at first 15 candidate sites at L93-277)
     - `scripts/compile_pdf.py` (`0/15` on L27-422) & `scripts/mcp_server/service.py` (`0/15` on L122-337): `mutation_runner.py` `--max-mutants 15` sampled header helpers rather than the edited `_sanitize_html_for_mupdf` / `_finalize_accepted_chapter` regions covered directly by `tests/test_mcp_v480_hardening.py`.
+
+### Run 3 — 2027-01-02
+
+- Checked: AC-084-2 (REQ-084) — Case 1 fix in [Stage 5](./tasks.md#stage-5-case-1-fix--background-acceptance-status-and-push-retry-req-084)
+- Command: `PYTHONDONTWRITEBYTECODE=1 uv run --frozen pytest -q -p no:cacheprovider <tests/test_*.py, split into 4 parallel shards>` (exit code: `0` for every shard)
+- Output excerpt:
+  ```text
+  49 passed, 5 warnings in 13.63s
+  105 passed, 5 warnings in 10.80s
+  161 passed, 5 warnings in 8.28s
+  124 passed, 5 warnings in 12.12s
+  ```
+- Result: AC-084-2 `PASS` — 439 passed, 0 failed, 0 skipped. Both new regression tests failed before the fix (RED recorded in Stage 5).
 
 ## Real-world observations
 

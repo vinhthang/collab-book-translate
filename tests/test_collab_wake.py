@@ -1862,3 +1862,59 @@ def test_wake_self_setup_doc_conformance():
         assert "--runner" in content, f"{doc_name} missing --runner"
         for runner_name in ("agy", "claude", "codex"):
             assert runner_name in content, f"{doc_name} missing runner '{runner_name}'"
+
+
+def test_ac_099_1_installed_unit_timeout_covers_every_wave_of_a_tick(tmp_path: Path):
+    """AC-099-1: a --once tick runs up to max_units_per_tick sequential waves; systemd must not kill wave 2."""
+    import re
+
+    rendered = wake_mod._render_linux_units(
+        repo_dir=tmp_path,
+        env_file=tmp_path / "collab-wake.env",
+        mcp_url="http://testserver",
+        runner="claude",
+        runner_cmd="",
+        agy_mode="auto",
+        schedule_minutes=15,
+        max_units_per_tick=2,
+        max_parallel_roles=2,
+        run_timeout_seconds=900,
+    )
+    service_text = next(text for text in rendered.values() if "TimeoutStartSec=" in text)
+    timeout_start = int(re.search(r"^TimeoutStartSec=(\d+)$", service_text, re.M).group(1))
+    assert timeout_start > 2 * 900
+
+
+def test_ac_098_2_failed_runner_output_is_logged(tmp_path: Path, monkeypatch, caplog):
+    """AC-098-2: a non-zero runner exit records the failure and keeps the runner's stderr tail for diagnosis."""
+    import logging
+
+    _configure_role_env(monkeypatch, {"reviewer": "k-rev"})
+
+    def fake_mcp(**kwargs):
+        if kwargs["subcommand"] == "list-tasks":
+            t = _empty_tasks(role="contributor", handle="rev-bot")
+            t["peer_review_candidates"] = [
+                {"id": "r-err", "book_slug": "bk", "chapter_id": "ch01", "status": "pending_review", "round_number": 1, "updated_at": "t1"}
+            ]
+            return t
+        return {"success": True, "status_code": 200}
+
+    monkeypatch.setattr(wake_mod, "run_mcp_command", fake_mcp)
+    caplog.set_level(logging.WARNING, logger=wake_mod.logger.name)
+    wake_mod.run_tick(
+        mcp_url="http://testserver",
+        state_dir=tmp_path / "state",
+        max_units_per_tick=1,
+        max_parallel_roles=1,
+        max_runs_per_day=40,
+        run_timeout_seconds=10,
+        max_ops_retries=2,
+        stale_eval_cooldown_seconds=300,
+        runner="command",
+        runner_cmd=f"{sys.executable} -c 'import sys; sys.stderr.write(\"quota exhausted marker\"); sys.exit(3)'",
+        dry_run=False,
+    )
+    st = wake_mod.WakeStateStore(tmp_path / "state").load()
+    assert st["failures"]["review:r-err"]["reason"] == "rc_3"
+    assert "quota exhausted marker" in caplog.text

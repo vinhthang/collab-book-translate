@@ -12,8 +12,8 @@ Governing specification: [spec.md](./spec.md)
 
 ### AC-101-2 (REQ-101)
 
-- Method: Parametrized pytest `tests/test_mcp_telegram_intake_support.py` passing invalid `submitter_ref` (`"BAD:1"`, `"telegram:a b"`, `"a" * 33 + ":1"`, `"telegram:" + "1" * 120`), omitted/empty `submitter_ref`, and reading `list_books`/`get_book` as `ANONYMOUS` and as a different `AGENT_KEY`.
-- Expected outcome: Invalid/oversize inputs return HTTP `400` with zero new `books` rows; omitted/empty persists `''` with prior behavior; `ANONYMOUS` and non-proposer agents never receive `submitter_ref`.
+- Method: Parametrized pytest `tests/test_mcp_telegram_intake_support.py` passing invalid `submitter_ref` (`"BAD:1"`, `"telegram:a b"`, `"a" * 33 + ":1"`, `"telegram:" + "1" * 120`), omitted/empty `submitter_ref`, reading `list_books`/`get_book` as `ANONYMOUS` and as a different `AGENT_KEY`, and rejecting the proposal as a scoped non-proposer `agent_admin`.
+- Expected outcome: Invalid/oversize inputs return HTTP `400` with zero new `books` rows; omitted/empty persists `''` with prior behavior; `ANONYMOUS` and non-proposer agents, including the rejecting `agent_admin`, never receive `submitter_ref`.
 - Execution: Not run.
 
 ### AC-102-1 (REQ-102)
@@ -24,8 +24,8 @@ Governing specification: [spec.md](./spec.md)
 
 ### AC-102-2 (REQ-102)
 
-- Method: Pytest `tests/test_mcp_telegram_intake_support.py` rejecting with `reason=""` / `"   "`, reading as `ANONYMOUS` and non-proposer agent, reading a non-rejected book, and attempting to reject `active`, `published`, and `completed` books.
-- Expected outcome: Blank reason stores `''`; `ANONYMOUS`/other agents receive no `rejection_reason` key; non-rejected books omit `rejection_reason`; `active`/`published`/`completed` still return HTTP `409`.
+- Method: Pytest `tests/test_mcp_telegram_intake_support.py` rejecting with `reason=""` / `"   "`, reading as `ANONYMOUS` and non-proposer agent, reading a non-rejected book, approving a previously rejected book and reading it as `ADMIN` and proposer, and attempting to reject `active`, `published`, and `completed` books.
+- Expected outcome: Blank reason stores `''`; `ANONYMOUS`/other agents receive no `rejection_reason` key; non-rejected books omit `rejection_reason`; a re-approved book has `books.rejection_reason == ''`; `active`/`published`/`completed` still return HTTP `409`.
 - Execution: Not run.
 
 ## Execution evidence

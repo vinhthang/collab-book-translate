@@ -1025,7 +1025,7 @@ def test_e2e_mcp_rest_admin_ui_cli_and_catalog_conformance(tmp_path: Path, monke
             # 8. Docs & metadata assertions
             repo_root = Path(__file__).resolve().parent.parent
             assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.11.0"
-            assert "v0.13.0" in (repo_root / ".github" / "workflows" / "ci-cd.yml").read_text(encoding="utf-8")
+            assert "v0.14.0" in (repo_root / ".github" / "workflows" / "ci-cd.yml").read_text(encoding="utf-8")
             tech_doc = (repo_root / "agents" / "collab_tech_admin.md").read_text(encoding="utf-8")
             assert "feature_requests" in tech_doc or "submit_feature_request" in tech_doc
             assert "v4.11.0" in (repo_root / "README.md").read_text(encoding="utf-8")

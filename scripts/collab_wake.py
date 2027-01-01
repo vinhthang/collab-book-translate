@@ -1341,12 +1341,20 @@ def execute_candidate(
 
     rc: Any = "error"
     try:
-        rc, _, _ = _run_subprocess_runner(
+        rc, out, err = _run_subprocess_runner(
             argv,
             child_env,
             stdin_data=stdin_data,
             timeout=run_timeout_seconds,
         )
+        if rc != 0:
+            logger.warning(
+                "Runner failed for %s (rc=%s); stderr tail: %s; stdout tail: %s",
+                item_key,
+                rc,
+                (err or "")[-2000:],
+                (out or "")[-2000:],
+            )
     finally:
         end_note = (
             f"Finished {item_key}"[:140]
@@ -1810,7 +1818,8 @@ def _render_linux_units(
         run_timeout_seconds=run_timeout_seconds,
     )
     exec_cmd = " ".join(shlex.quote(tok) for tok in [py_exec, *cli_args])
-    timeout_start = max(120, run_timeout_seconds + 120)
+    # A --once tick runs up to max_units_per_tick sequential waves, each bounded by run_timeout_seconds.
+    timeout_start = max(120, max_units_per_tick * run_timeout_seconds + 120)
     service = (
         "[Unit]\n"
         "Description=Collab Books Zero-LLM Wake Multiplexer (single tick)\n"
