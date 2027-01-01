@@ -1447,3 +1447,145 @@ def test_p1_acceptance_releases_db_lock_during_git_and_survives_release_upload_e
         store.close()
 
 
+
+
+def _req084_git_cfg(tmp_path: Path, work_repo: Path):
+    from scripts.mcp_server.config import McpServerConfig
+
+    return McpServerConfig(
+        database_url="",
+        sqlite_path=tmp_path / "collab.sqlite3",
+        books_repo_dir=work_repo,
+        books_repo_full_name="owner/collab-books",
+        review_server_url="https://review.example.invalid",
+        review_bearer_token="",
+        collab_admin_token="adm",
+        admin_emails=frozenset({"admin@example.com"}),
+        trust_admin_sso_header=True,
+        github_token="",
+        bot_git_name="collab-bot",
+        bot_git_email="bot@example.invalid",
+    )
+
+
+def test_ac_084_2_retry_after_failed_push_pushes_the_already_committed_chapter(tmp_path: Path) -> None:
+    """AC-084-2: a commit whose push failed must be pushed by the retry, not reported as synced while only local."""
+    import subprocess
+
+    from scripts.mcp_server.git_sync import CollabBooksGitSync
+    from tests.test_mcp_service_and_app import _init_git_books_repo
+
+    work_repo, bare_remote = _init_git_books_repo(tmp_path)
+    git_sync = CollabBooksGitSync(_req084_git_cfg(tmp_path, work_repo), publish_github_release=False)
+    sync_kwargs = dict(
+        slug="retry-push",
+        chapter_id="ch01",
+        chapter_num=1,
+        source_xml='<segment id="S-0001" type="p"><original>Hello</original></segment>',
+        translation_xml='<segment id="S-0001" type="p"><original>Hello</original><translate>Xin chào</translate></segment>',
+        final_txt="Xin chào\n",
+        book_record={"characters": {}, "terms": {}, "pronoun_pairs": []},
+        glossary_sha="abc",
+        translator_handle="w-retry",
+        reviewer_handles=["review-vinhthang-dev"],
+        score_of_record=4.5,
+        all_chapters_status=[{"chapter_id": "ch01", "chapter_num": 1, "title": "Ch 1", "status": "accepted"}],
+        public_corpus=True,
+    )
+
+    subprocess.run(
+        ["git", "-C", str(work_repo), "remote", "set-url", "--push", "origin", str(tmp_path / "missing.git")],
+        check=True,
+        capture_output=True,
+    )
+    with pytest.raises(subprocess.CalledProcessError):
+        git_sync.sync_accepted_chapter(**sync_kwargs)
+
+    subprocess.run(
+        ["git", "-C", str(work_repo), "remote", "set-url", "--push", "origin", str(bare_remote)],
+        check=True,
+        capture_output=True,
+    )
+    head = git_sync.sync_accepted_chapter(**sync_kwargs)
+
+    remote_main = subprocess.run(
+        ["git", "--git-dir", str(bare_remote), "rev-parse", "main"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    assert head and remote_main == head
+
+
+def test_ac_084_2_background_push_failure_keeps_pending_admin_approval_like_foreground(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC-084-2 / REQ-041: a PASS round whose git sync fails must not become remediation_required in background mode."""
+    import time
+
+    from scripts.mcp_server.auth import AuthContext
+    from scripts.mcp_server.db import CollabStore
+    from scripts.mcp_server.git_sync import CollabBooksGitSync
+    from scripts.mcp_server.service import CollabMcpService
+    from tests.test_mcp_service_and_app import FakeReviewServerClient, _init_git_books_repo
+
+    work_repo, _ = _init_git_books_repo(tmp_path)
+    cfg = _req084_git_cfg(tmp_path, work_repo)
+    store = CollabStore(cfg)
+    store.init_db()
+    git_sync = CollabBooksGitSync(cfg)
+    service = CollabMcpService(cfg=cfg, store=store, review_client=FakeReviewServerClient(), git_sync=git_sync)
+    try:
+        store.upsert_book(
+            slug="bg-auto",
+            title="BG Auto",
+            author="Author",
+            source_lang="en",
+            target_lang="vi",
+            genre="fiction",
+            license_id="CC-BY-4.0",
+            license_url="https://creativecommons.org/licenses/by/4.0/",
+            status="active",
+            glossary_sha="abc",
+            book_record={"characters": {}, "terms": {}, "pronoun_pairs": []},
+            manifest={"chapters": [{"chapter_id": "ch01", "title": "Ch 1"}]},
+            proposed_by="admin",
+            approval_mode="auto",
+        )
+        store.upsert_chapter(
+            book_slug="bg-auto",
+            chapter_id="ch01",
+            chapter_num=1,
+            title="Ch 1",
+            source_xml='<segment id="S-0001" type="p"><original>Hello</original></segment>',
+            status="open",
+        )
+        store.register_agent(handle="w-bg", display_name="W BG", model_info="gpt")
+        w_ctx = AuthContext(tier="AGENT_KEY", actor_id="agent:w-bg", handle="w-bg", client_ip_hash="w1", agent_role="contributor")
+
+        def _failing_git(**kwargs):
+            raise RuntimeError("git push rejected")
+
+        monkeypatch.setattr(git_sync, "sync_accepted_chapter", _failing_git)
+        status_code, payload = service.submit_translation(
+            w_ctx,
+            book_slug="bg-auto",
+            chapter_id="ch01",
+            translation_xml='<segment id="S-0001" type="p"><original>Hello</original><translate>Xin chào</translate></segment>',
+            background=True,
+        )
+        assert status_code == 202
+        sub_id = payload["submission"]["id"]
+
+        deadline = time.monotonic() + 5.0
+        sub = store.get_submission(sub_id)
+        while sub is not None and sub["status"] == "evaluating" and time.monotonic() < deadline:
+            time.sleep(0.02)
+            sub = store.get_submission(sub_id)
+
+        assert sub is not None
+        assert sub["status"] == "pending_admin_approval"
+        assert "git push rejected" in sub["judge_summary"]
+        assert store.get_chapter("bg-auto", "ch01")["status"] == "open"  # type: ignore[index]
+    finally:
+        store.close()

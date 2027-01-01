@@ -2671,6 +2671,15 @@ class CollabMcpService:
                     )
                     _persist_round_outcome(target_id, bg_round)
                 except Exception as exc:
+                    current = self.store.get_submission(target_id)
+                    if current is not None and current["status"] != "evaluating":
+                        # The round outcome was already persisted (PASS -> pending_admin_approval) and the
+                        # failure came from acceptance git sync; keep the foreground status (REQ-041, AC-084-2).
+                        self.store.update_submission(
+                            target_id,
+                            judge_summary=f"{current.get('judge_summary') or ''}\n[Acceptance sync failed: {exc}]".strip(),
+                        )
+                        return
                     self.store.update_submission(
                         target_id,
                         status="remediation_required",
