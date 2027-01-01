@@ -1,0 +1,131 @@
+# Tasks: Collab Books Autopilot Flow
+
+Sources: [spec.md](./spec.md), [design.md](./design.md)
+
+**Specification only. Implementation needs the owner's authorization.**
+
+## Task 1: Autopilot driver and no-countdown retries
+
+- [ ] Complete the work and its applicable checks.
+- Covers: REQ-104 / AC-104-1, AC-104-2; REQ-106 / AC-106-1, AC-106-2; INV-2, INV-3, INV-4
+- Files: `scripts/mcp_server/autopilot.py` (new), `scripts/mcp_server/config.py`, `scripts/mcp_server/service.py`, `scripts/mcp_server/app.py`, `tests/test_autopilot_flow.py` (new)
+- Dependencies: None
+- Blocked by: None
+- Work:
+  - Write failing tests first:
+    - three-chapter book driven to `published` by iterations alone;
+    - claim and `evaluating` skips;
+    - concurrent-loop duplicate guard;
+    - disabled flag;
+    - `ReadTimeout` ×2 backoff of `60`/`120 s` with the round unchanged;
+    - finalize retry after a git sync failure;
+    - alive `evaluating` kept past `3600 s`;
+    - orphan requeue after restart;
+    - backoff cap `1800 s`.
+  - Then add the config fields, `autopilot.py`, `autopilot_translate_chapter`, `retry_pending_finalize`, the orphan-only `_sweep_stale_evaluating`, and lifespan startup.
+- Completion evidence: Not executed.
+
+## Task 2: Automatic intake and chunking
+
+- [ ] Complete the work and its applicable checks.
+- Covers: REQ-103 / AC-103-1, AC-103-2; INV-1
+- Files: `scripts/mcp_server/service.py`, `tests/test_autopilot_flow.py` (new)
+- Dependencies: Task 1
+- Blocked by: None
+- Work:
+  - Write failing tests first:
+    - `CC0-1.0` three-heading proposal is `active` immediately;
+    - non-open license goes to private storage;
+    - injection is held as `flagged_security`;
+    - 30,000-character headingless source becomes three `Part N` chunks;
+    - empty source returns `422`.
+  - Then run intake inside `submit_book_proposal` and add `_paragraph_chunks`.
+  - Update existing tests that assert `pending_approval` after a proposal.
+- Completion evidence: Not executed.
+
+## Task 3: Automatic acceptance and uncapped revision
+
+- [ ] Complete the work and its applicable checks.
+- Covers: REQ-105 / AC-105-1, AC-105-2; INV-1, INV-5
+- Files: `scripts/mcp_server/service.py`, `scripts/mcp_server/autopilot.py` (new), `tests/test_autopilot_flow.py` (new)
+- Dependencies: Task 2
+- Blocked by: None
+- Work:
+  - Write failing tests first:
+    - `peer` and `manual` `PASS` rounds accepted directly;
+    - `BLOCK` ×4 then `PASS` ends `accepted` at round 5;
+    - the round-2 brief contains the round-1 findings;
+    - 10 `BLOCK` rounds never produce `escalated_to_admin`;
+    - an agent `PASS` is accepted.
+  - Then change `_persist_round_outcome` and the brief builder.
+  - Update existing tests that assert `escalated_to_admin`, `pending_review`, or manual `pending_admin_approval` after `PASS`.
+- Completion evidence: Not executed.
+
+## Task 4: Remedy migration
+
+- [ ] Complete the work and its applicable checks.
+- Covers: REQ-107 / AC-107-1, AC-107-2; INV-6
+- Files: `scripts/mcp_server/service.py`, `scripts/mcp_server/app.py`, `tests/test_autopilot_flow.py` (new)
+- Dependencies: Task 3
+- Blocked by: None
+- Work:
+  - Write failing tests first:
+    - a mixed store (pending book, `peer` book with a `PASS` `pending_review`, an escalated submission) is migrated in one run, with each change logged;
+    - a second run changes zero rows;
+    - `flagged_security` and `rejected` books are untouched;
+    - the disabled flag skips the migration.
+  - Then implement `migrate_to_autopilot` and call it at startup.
+- Completion evidence: Not executed.
+
+## Task 5: Flow visibility with stall warnings
+
+- [ ] Complete the work and its applicable checks.
+- Covers: REQ-108 / AC-108-1, AC-108-2
+- Files: `scripts/mcp_server/flow_health.py`, `scripts/mcp_server/service.py`, `scripts/mcp_server/admin_ui.py`, `tests/test_autopilot_flow.py` (new)
+- Dependencies: Task 4
+- Blocked by: None
+- Work:
+  - Write failing tests first:
+    - `1800 s` gives no alert;
+    - `1801 s` gives a `warning`;
+    - `14401 s` gives a `critical`;
+    - all-accepted books give no alert;
+    - attempt counts are present;
+    - public scope stays redacted.
+  - Then extend `compute_flow_health` and the `/admin` overview rendering.
+- Completion evidence: Not executed.
+
+## Task 6: Docs, release, and live remedy run
+
+- [ ] Complete the work and its applicable checks.
+- Covers: REQ-103 / AC-103-1; REQ-104 / AC-104-1; REQ-107 / AC-107-1
+- Files: `README.md`, `skills/collab-translate-book/SKILL.md`, `scripts/mcp_server/app.py`, `.github/workflows/ci-cd.yml`, `Dockerfile`, `tests/test_mcp_agent_admin_legal_book_approval.py`, `tests/test_mcp_feature_requests_and_validation.py`, `tests/test_mcp_flow_health_and_alerts.py`, `tests/test_mcp_v480_hardening.py`, `docs/specs/INDEX.md`
+- Dependencies: Task 5
+- Blocked by: None
+- Work:
+  - Document the autopilot flow in `README.md`, `SKILL.md` and `MCP_SERVER_INSTRUCTIONS`.
+  - Bump the image tag to `v0.15.0`.
+  - After merge and rollout, record:
+    - the live migration log (`little-red-riding-hood` moved to `auto`, its chapter accepted by the autopilot);
+    - one new public-domain book going from submission to `published` with no admin call.
+- Completion evidence: Not executed.
+
+## Gate 2: traceability and readiness
+
+| Requirement | AC | ADR or rationale | Design | Task | Planned verification | Status / reason |
+| --- | --- | --- | --- | --- | --- | --- |
+| REQ-103 | AC-103-1 | [Rationale](./decisions.md#architectural-rationale) | [Interfaces](./design.md#interfaces-and-flow) | [Task 2](#task-2-automatic-intake-and-chunking), [Task 6](#task-6-docs-release-and-live-remedy-run) | [AC-103-1](./verification.md#ac-103-1-req-103) | PASS — inline intake and public or private storage mapped |
+| REQ-103 | AC-103-2 | [Rationale](./decisions.md#architectural-rationale) | [Boundaries](./design.md#boundaries-and-recovery) | [Task 2](#task-2-automatic-intake-and-chunking) | [AC-103-2](./verification.md#ac-103-2-req-103) | PASS — quarantine, chunking, and `422` mapped |
+| REQ-104 | AC-104-1 | [ADR-051](./decisions.md#adr-051-autopilot-loop-inside-the-hub-process) | [Interfaces](./design.md#interfaces-and-flow) | [Task 1](#task-1-autopilot-driver-and-no-countdown-retries), [Task 6](#task-6-docs-release-and-live-remedy-run) | [AC-104-1](./verification.md#ac-104-1-req-104) | PASS — iteration-driven publish mapped |
+| REQ-104 | AC-104-2 | [ADR-051](./decisions.md#adr-051-autopilot-loop-inside-the-hub-process) | [State table](./design.md#state--event--nextstate-effect-chapter) | [Task 1](#task-1-autopilot-driver-and-no-countdown-retries) | [AC-104-2](./verification.md#ac-104-2-req-104) | PASS — claim, duplicate, and disabled guards mapped |
+| REQ-105 | AC-105-1 | [ADR-052](./decisions.md#adr-052-uncapped-revision-with-operational-retries-instead-of-escalation) | [Interfaces](./design.md#interfaces-and-flow) | [Task 3](#task-3-automatic-acceptance-and-uncapped-revision) | [AC-105-1](./verification.md#ac-105-1-req-105) | PASS — direct accept and findings-fed revision mapped |
+| REQ-105 | AC-105-2 | [ADR-052](./decisions.md#adr-052-uncapped-revision-with-operational-retries-instead-of-escalation) | [State table](./design.md#state--event--nextstate-effect-chapter) | [Task 3](#task-3-automatic-acceptance-and-uncapped-revision) | [AC-105-2](./verification.md#ac-105-2-req-105) | PASS — no escalation after 10 rounds mapped |
+| REQ-106 | AC-106-1 | [ADR-051](./decisions.md#adr-051-autopilot-loop-inside-the-hub-process), [ADR-052](./decisions.md#adr-052-uncapped-revision-with-operational-retries-instead-of-escalation) | [Interfaces](./design.md#interfaces-and-flow) | [Task 1](#task-1-autopilot-driver-and-no-countdown-retries) | [AC-106-1](./verification.md#ac-106-1-req-106) | PASS — backoff, finalize retry, and alive evaluating mapped |
+| REQ-106 | AC-106-2 | [ADR-052](./decisions.md#adr-052-uncapped-revision-with-operational-retries-instead-of-escalation) | [Boundaries](./design.md#boundaries-and-recovery) | [Task 1](#task-1-autopilot-driver-and-no-countdown-retries) | [AC-106-2](./verification.md#ac-106-2-req-106) | PASS — cap, orphan requeue, and git-first acceptance mapped |
+| REQ-107 | AC-107-1 | [Rationale](./decisions.md#architectural-rationale) | [Interfaces](./design.md#interfaces-and-flow) | [Task 4](#task-4-remedy-migration), [Task 6](#task-6-docs-release-and-live-remedy-run) | [AC-107-1](./verification.md#ac-107-1-req-107) | PASS — mixed-store migration mapped |
+| REQ-107 | AC-107-2 | [Rationale](./decisions.md#architectural-rationale) | [Boundaries](./design.md#boundaries-and-recovery) | [Task 4](#task-4-remedy-migration) | [AC-107-2](./verification.md#ac-107-2-req-107) | PASS — idempotence and exclusions mapped |
+| REQ-108 | AC-108-1 | [Rationale](./decisions.md#architectural-rationale) | [Components](./design.md#components) | [Task 5](#task-5-flow-visibility-with-stall-warnings) | [AC-108-1](./verification.md#ac-108-1-req-108) | PASS — age alerts and attempt counts mapped |
+| REQ-108 | AC-108-2 | [Rationale](./decisions.md#architectural-rationale) | [Components](./design.md#components) | [Task 5](#task-5-flow-visibility-with-stall-warnings) | [AC-108-2](./verification.md#ac-108-2-req-108) | PASS — exact-boundary and redaction mapped |
+
+- Backward scope check: PASS — Tasks 1–6 touch only the hub (`scripts/mcp_server/*`), its tests, docs, and release files, and each serves REQ-103..REQ-108. review-server and `collab_wake.py` are untouched.
+- Reference and catalog consistency: PASS — REQ, ADR, INV, task, and verification links resolve, and `docs/specs/INDEX.md` lists REQ-103..REQ-108 and ADR-051..ADR-052.
