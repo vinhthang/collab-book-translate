@@ -1,0 +1,14 @@
+# Linux systemd user timer for single-instance 15-minute wake multiplexer (REQ-099).
+# Paired with docs/deploy/collab-wake.service.
+
+[Unit]
+Description=Run Collab Books Zero-LLM Wake Multiplexer every 15 minutes
+
+[Timer]
+OnBootSec=1m
+OnUnitActiveSec=15m
+Unit=collab-wake.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target

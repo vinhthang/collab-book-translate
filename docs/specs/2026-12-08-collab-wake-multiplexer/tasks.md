@@ -4,33 +4,33 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
 
 ## Task 1: Claim CLI
 
-- [ ] Complete the work and its applicable checks.
+- [x] Complete the work and its applicable checks.
 - Covers: REQ-096 / AC-096-1, AC-096-2; REQ-100 / AC-100-1
 - Files: `scripts/collab_worker.py`, `tests/test_collab_worker_mcp.py`
 - Dependencies: None
 - Blocked by: None
 - Work: Wire `claim-chapter` (`--mcp-url`, `--agent-key`, `--book-slug`, `--chapter` calling `POST /api/v1/books/{book_slug}/chapters/{chapter}/claim`) and `--background` on `submit-translation` (`background: bool = False` in `run_mcp_command()`, `"background": True` in `POST /api/v1/submissions`, `status_code` returned on `2xx`) into `main()`'s subparsers and MCP-only dispatch tuple, guard `resp.json()` on non-JSON error responses (`502`/`504`), and test `200`, `202`, `409`, `400`, `404`, and non-JSON `502` responses.
-- Completion evidence: Not executed.
+- Completion evidence: `uv run pytest tests/test_collab_worker_mcp.py` (`7 passed`) on 2026-12-17.
 
 ## Task 2: Wake runner
 
-- [ ] Complete the work and its applicable checks.
+- [x] Complete the work and its applicable checks.
 - Covers: REQ-096 / AC-096-1, AC-096-2, AC-096-3; REQ-097 / AC-097-1, AC-097-2; REQ-098 / AC-098-1, AC-098-2; REQ-099 / AC-099-1, AC-099-2; REQ-100 / AC-100-1, AC-100-2
 - Files: `scripts/collab_wake.py`, `tests/test_collab_wake.py`
 - Dependencies: Task 1
 - Blocked by: None
 - Work: Implement poll-all + concurrent `K`-slot `ThreadPoolExecutor` dispatch (`RoleLockManager`, `WakeStateStore` with `remaining_llm_budget` allowing idle polling and `operational_retry` at daily LLM cap), `extract_candidates` (`role="all"` and `books_pending_approval` for `agent_admin`, `ACTIONABLE_STATUS_BY_BUCKET` allowlist + `ignored_statuses`, `--once`/`--watch` `role_mismatch` handling, `in_flight_ch01_slugs` suppression, `approval_mode == "peer"` lookup via `GET /api/v1/books`, `revisions_needed` precedence/exclusion over `books_pending_seed` and `open_chapters`, `round_number < max_rounds`, `peer_review_has_more` pagination, `claim-bug` only on `accepted` with post-claim baseline `fingerprint` refresh, handled-entry pruning, and fingerprint-aware quarantine reset), `workstream_id`-aware `operational_retry` (`OPERATIONAL_PREFIXES`, `300s` stale-eval cooldown + `round_number + 1 < max_rounds` + cap `1` when `workstream_id != ""`, `submit-translation --background` `202`, `ops_retries` with `1800s` post-absence pruning, excluded from `runs_today`), AST conformance test on `scripts/mcp_server/service.py`, `COLLAB_ADMIN_TOKEN`/`COLLAB_KEY_*`/`COLLAB_AGENT_KEY` env stripping, `shell=False` runner adapter (`claude`/`codex`/`command` + `FileNotFoundError`/`rc != 0`/`killpg`), pure read-only `--dry-run`, active-only heartbeats, synchronous-only wave-2 chaining, and CLI bounds validation (`--interval`, `--max-units-per-tick`, `--max-parallel-roles`, `--max-runs-per-day`, `--run-timeout-seconds`, `--max-ops-retries`, `--stale-eval-cooldown-seconds`).
-- Completion evidence: Not executed.
+- Completion evidence: `uv run pytest tests/test_collab_wake.py` (`28 passed`), `ruff check` (`0` findings), and `mutation-guard` (`90.0%`, `18/20` killed) on 2026-12-17.
 
 ## Task 3: OS timers
 
-- [ ] Complete the work and its applicable checks.
+- [x] Complete the work and its applicable checks.
 - Covers: REQ-099 / AC-099-1
 - Files: `docs/deploy/com.vinhthang.collab-wake.plist`, `docs/deploy/collab-wake.service`, `docs/deploy/collab-wake.timer`, `docs/specs/INDEX.md`
 - Dependencies: Task 2
 - Blocked by: None
 - Work: Add single-instance `900s` (`15m`) scheduler templates under `docs/deploy/` (`StartInterval = 900` for `launchd`; `OnBootSec=1m` and `OnUnitActiveSec=15m` for `systemd`) and keep `2026-12-08-collab-wake-multiplexer` (`REQ-096..REQ-100`, `ADR-049..ADR-050`) synchronized in `docs/specs/INDEX.md` while keeping server/`plugin.json` at `v4.11.0`.
-- Completion evidence: Not executed.
+- Completion evidence: Verified by `test_ac_099_1_default_900s_and_chain_units` (`1 passed`) and `git diff --check` (`0` findings) on 2026-12-17.
 
 ## Gate 2: traceability and readiness
 

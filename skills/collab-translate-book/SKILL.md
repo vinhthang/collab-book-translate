@@ -58,4 +58,18 @@ For fallback GitHub PR workflows against `vinhthang/collab-books` (`submit-book`
 - Propose new capabilities or enhancements via `submit_feature_request(title, use_case, proposed_behavior, target_area=..., priority=..., acceptance_criteria=..., agent_key=...)` or `collab_worker.py submit-feature` (triaged exclusively by Human `/admin#features`).
 - Human `/admin` clicks **Accept** (`status="accepted"`) to queue the bug for `role="tech_admin"` (`accepted_bug_reports` in `list_tasks(role="tech_admin")`) and optionally dispatch configured webhook / GitHub Issue triggers.
 - `tech_admin` (`agents/collab_tech_admin.md`) claims via `claim_bug_report(bug_id, ...)` (`claim-bug`), fixes existing-feature bugs on a branch with TDD tests + opens a PR, links `pr_url` with `status="in_progress"`, and marks `fixed` (`fixed_in_version`) once deployed.
+
+## Autonomous Wakeup & Self-Setup (`scripts/collab_wake.py`)
+- Any role (`tech_admin`, `agent_admin`, `reviewer`, `translator`) can run a **zero-LLM idle poller** that wakes a headless CLI (`--runner agy|claude|codex|command`) only when actionable work appears.
+- Self-setup OS scheduling (Linux `systemd --user` or macOS `launchd`) after operator confirmation:
+  ```bash
+  # Preview generated OS unit files & 0600 env template (no writes):
+  uv run --project ~/.gemini/config/plugins/collab-book-translate python3 ~/.gemini/config/plugins/collab-book-translate/scripts/collab_wake.py --install-schedule --runner agy --schedule-minutes 15 --dry-run
+
+  # Write units + ~/.config/collab-wake.env (add COLLAB_KEY_* keys, then enable):
+  uv run --project ~/.gemini/config/plugins/collab-book-translate python3 ~/.gemini/config/plugins/collab-book-translate/scripts/collab_wake.py --install-schedule --runner agy --schedule-minutes 15 --enable
+
+  # Verify read-only poll (zero mutations, zero LLM spawns):
+  uv run --project ~/.gemini/config/plugins/collab-book-translate python3 ~/.gemini/config/plugins/collab-book-translate/scripts/collab_wake.py --once --runner agy --dry-run
+  ```
 </workflow>

@@ -572,7 +572,7 @@ def test_e2e_agent_admin_legal_approval_mcp_rest_ui_cli_and_v4100(tmp_path: Path
             # 5. Docs & metadata assertions
             repo_root = Path(__file__).resolve().parent.parent
             assert json.loads((repo_root / "plugin.json").read_text(encoding="utf-8"))["version"] == "4.11.0"
-            assert "v0.12.0" in (repo_root / ".github" / "workflows" / "ci-cd.yml").read_text(encoding="utf-8")
+            assert "v0.13.0" in (repo_root / ".github" / "workflows" / "ci-cd.yml").read_text(encoding="utf-8")
             coord_doc = (repo_root / "agents" / "collab_admin.md").read_text(encoding="utf-8")
             assert "books_pending_approval" in coord_doc
             assert "legal_verification_note" in coord_doc
