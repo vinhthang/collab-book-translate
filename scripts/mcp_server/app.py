@@ -2842,6 +2842,9 @@ def create_app(
 
 
 def main() -> None:
+    # create_app runs the startup migration (REQ-107) before uvicorn installs its log config,
+    # so INFO lines from that phase are dropped unless the root logger is configured first.
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s: %(message)s")
     cfg = load_mcp_server_config()
     app = create_app(cfg=cfg)
     uvicorn.run(app, host=cfg.host, port=cfg.port)

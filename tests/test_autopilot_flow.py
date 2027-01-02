@@ -861,3 +861,26 @@ def test_ac_108_1_stall_alerts_rendered_on_admin_overview(tmp_path: Path) -> Non
         assert "<td>ch01</td><td>waiting</td><td>2</td>" in html
     finally:
         store.close()
+
+
+def test_ac_107_1_main_configures_logging_before_startup_migration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Live defect (v0.15.0 on arm10): migration INFO lines were dropped because create_app ran before uvicorn set up logging."""
+    import logging
+
+    from scripts.mcp_server import app as app_mod
+
+    seen: dict[str, bool] = {}
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", logging.WARNING)
+
+    def _fake_create_app(*, cfg: Any) -> object:
+        seen["info_enabled"] = logging.getLogger("scripts.mcp_server.service").isEnabledFor(logging.INFO)
+        seen["has_handler"] = bool(logging.getLogger().handlers)
+        return object()
+
+    monkeypatch.setattr(app_mod, "load_mcp_server_config", lambda: type("C", (), {"host": "127.0.0.1", "port": 0})())
+    monkeypatch.setattr(app_mod, "create_app", _fake_create_app)
+    monkeypatch.setattr(app_mod.uvicorn, "run", lambda *a, **k: None)
+    app_mod.main()
+    assert seen == {"info_enabled": True, "has_handler": True}

@@ -98,7 +98,7 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
 
 ## Task 6: Docs, release, and live remedy run
 
-- [ ] Complete the work and its applicable checks.
+- [x] Complete the work and its applicable checks.
 - Covers: REQ-103 / AC-103-1; REQ-104 / AC-104-1; REQ-107 / AC-107-1
 - Files: `README.md`, `skills/collab-translate-book/SKILL.md`, `scripts/mcp_server/app.py`, `.github/workflows/ci-cd.yml`, `Dockerfile`, `tests/test_mcp_agent_admin_legal_book_approval.py`, `tests/test_mcp_feature_requests_and_validation.py`, `tests/test_mcp_flow_health_and_alerts.py`, `tests/test_mcp_v480_hardening.py`, `docs/specs/INDEX.md`
 - Dependencies: Task 5
@@ -109,7 +109,7 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
   - After merge and rollout, record:
     - the live migration log (`little-red-riding-hood` moved to `auto`, its chapter accepted by the autopilot);
     - one new public-domain book going from submission to `published` with no admin call.
-- Completion evidence: Not executed.
+- Completion evidence: The docs and the `v0.15.0` bump passed CI on PR #37 (2/2 checks, head `0f8f8f3`). The image was published by run `53243070495` (`test` and `build-arm64` both success) and rolled out via oci#367. Live results are in `verification.md` Real-world observations: `little-red-riding-hood` was remedied and published, and `aesop-two-fables` went from submission to `published` in 2.5 min with no admin call. Defect: the migration's log lines were missing live. RED/GREEN for the fix is in Run 6; it ships as `v0.15.1`.
 
 ## Gate 2: traceability and readiness
 
