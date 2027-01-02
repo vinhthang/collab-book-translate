@@ -2,7 +2,7 @@
 
 - Feature ID: 2027-01-02-collab-autopilot-flow
 - Type: enhancement
-- Status: Planning
+- Status: In-Progress
 - First entered In-Testing: Never
 - Related specifications: Proposed: Changes [2026-11-19-collab-mcp-and-books-split](../2026-11-19-collab-mcp-and-books-split/spec.md), Proposed: Changes [2026-11-19-collab-mcp-admin-approvals](../2026-11-19-collab-mcp-admin-approvals/spec.md), Proposed: Changes [2026-11-21-collab-mcp-workflow-v2](../2026-11-21-collab-mcp-workflow-v2/spec.md), Proposed: Changes [2026-11-21-collab-mcp-bug-triage-and-hardening](../2026-11-21-collab-mcp-bug-triage-and-hardening/spec.md), Proposed: Changes [2026-11-30-collab-mcp-agent-admin-legal-book-approval](../2026-11-30-collab-mcp-agent-admin-legal-book-approval/spec.md), Proposed: Changes [2026-11-30-collab-mcp-flow-health-and-role-alerts](../2026-11-30-collab-mcp-flow-health-and-role-alerts/spec.md)
 
@@ -149,7 +149,7 @@ Owner request (2027-01-02): *"I want a revise and remedy for my flow"*. Owner ch
 
 ## Assumptions and owner-deferred questions
 
-- **Reversible assumption (needs owner confirmation):** books without an open license are translated, but kept in private storage and the private export only, never pushed to the public `collab-books` repo. This removes the legal approval gate without publishing copyrighted translations.
+- **Owner decision (2027-01-02):** books without an open license are translated, but kept in private storage and the private export only, never pushed to the public `collab-books` repo (owner selected "Translate privately").
 - **Reversible assumption:** the paragraph-chunk size (`12000` characters) and the autopilot defaults (`60 s` interval, `1` chapter in flight) are configuration values, not contract.
 - **Accepted risk (owner said no limits):** a chapter that never passes review is retried forever and keeps spending model calls. This is surfaced by `AC-108-1`, not bounded.
 - No `[PROVISIONAL]` requirements.
@@ -157,3 +157,4 @@ Owner request (2027-01-02): *"I want a revise and remedy for my flow"*. Owner ch
 ## Approvals and lifecycle history
 
 - 2027-01-02 (`Planning`): Owner asked for the end-to-end flow (*"anyone submit a book … then the book is done"*), no countdowns (*"there would be no limit or count down"*), no approval gates (*"all the approvement make the flow stop"*), and *"a revise and remedy for my flow"*. The owner chose the stall thresholds (`30 min` / `4 h`). Spec authoring only; implementation not yet authorized.
+- 2027-01-02 (`Planning -> In-Progress`): Owner selected "Translate privately" for non-open licenses and "Implement and release", authorizing Tasks 1–6, merge after green CI, the `v0.15.0` release, and live verification on arm10. Gate 1 and Gate 2 passed (`validate_specs.py --check-paths`, exit 0).
