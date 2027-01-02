@@ -64,7 +64,7 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
 
 ## Task 4: Remedy migration
 
-- [ ] Complete the work and its applicable checks.
+- [x] Complete the work and its applicable checks.
 - Covers: REQ-107 / AC-107-1, AC-107-2; INV-6
 - Files: `scripts/mcp_server/service.py`, `scripts/mcp_server/app.py`, `tests/test_autopilot_flow.py` (new)
 - Dependencies: Task 3
@@ -76,7 +76,7 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
     - `flagged_security` and `rejected` books are untouched;
     - the disabled flag skips the migration.
   - Then implement `migrate_to_autopilot` and call it at startup.
-- Completion evidence: Not executed.
+- Completion evidence: RED observed 2027-01-02 against a `migrate_to_autopilot` stub returning 0 (first run failed on the missing method, then a stub was added so RED was on behavior): `test_ac_107_1_migrate_mixed_store` gave `'pending_approval' == 'active'`; `test_ac_107_2_migrate_idempotent` gave `0 > 0`; `test_ac_107_2_migrate_disabled[True]` gave `'pending_approval' == 'active'`. `migrate_exclusions` and `migrate_disabled[False]` passed against the stub, as boundary checks do. GREEN: `uv run pytest tests/test_autopilot_flow.py -k 107` gives `5 passed`; full suite `465 passed` (Run 3).
 
 ## Task 5: Flow visibility with stall warnings
 

@@ -34,7 +34,8 @@ Sources: [spec.md](./spec.md), [decisions.md](./decisions.md)
    - The resubmission `max_rounds` exhaustion check (`409`) is removed, so an agent can keep revising its own submission.
    - Operational exception → the failure count rises, `next_attempt_at = now + min(1800, 60 × 2^(n-1))`, and no DB status changes.
 4. **Finalize retry (REQ-106).** Each iteration also calls `retry_pending_finalize`, which finds `pending_admin_approval` rows whose last `rounds_history` verdict is `PASS`, then re-runs `_finalize_accepted_chapter`, subject to the same backoff.
-5. **Startup (REQ-106, REQ-107).** `create_app` runs, in order: `migrate_to_autopilot`; requeue orphaned `evaluating` submissions (status set back to `remediation_required`, labelled operational, round unchanged); then `start_autopilot_thread`.
+5. **Startup (REQ-106, REQ-107).** `migrate_to_autopilot` leaves an unreviewed import alone (it has no review verdict yet, and the autopilot reviews it, INV-1) and skips rows already marked for the finalize retry. A `PASS` row whose finalize fails is handed to that retry (`pending_admin_approval` with the sync-failure marker), so a second run still changes zero rows.
+   Order: the `CollabMcpService` constructor requeues orphaned `evaluating` submissions (status set back to `remediation_required`, labelled operational, round unchanged); `create_app` then runs `migrate_to_autopilot` and `start_autopilot_thread`, both only when `autopilot_enabled`.
 
 ### Invariants
 

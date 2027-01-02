@@ -152,6 +152,12 @@ Governing specification: [spec.md](./spec.md)
 - Command: `uv run pytest -q tests/test_*.py` in 4 shards — exit 0 for each, `125 + 69 + 105 + 161 = 460 passed`, 0 failed.
 - Existing tests changed to REQ-105 semantics: `test_ac_041_2_exhausted_workstream_is_replaced_and_revision_continues` (was `..._escalates_and_blocks_further_rounds`); `test_ac_048_manual_mode_no_longer_holds_pass_and_override_semantics` (manual hold, reject and re-approve steps removed; escalated override kept); the mixed-finding case in `test_operational_specialist_timeout_preserves_round_and_resets_workstream`; `test_ac_058_2_and_3_*` (PASS accepted; orphan check moved to a second book); three `test_mcp_v480_hardening.py` acceptance tests, which now install their failing sync/release stubs before `submit_translation`, because PASS accepts there. Before this change those three would have reached the real GitHub release API (401) once PASS was accepted; no run log now mentions `api.github.com`.
 
+### Run 3 — 2027-01-02
+
+- Scope: Task 4 (REQ-107 remedy migration; INV-6).
+- Command: `uv run pytest tests/test_autopilot_flow.py -k 107` — exit 0, `5 passed` (`migrate_mixed_store`, `migrate_idempotent`, `migrate_exclusions`, `migrate_disabled[False]`, `migrate_disabled[True]`).
+- Command: `uv run pytest -q tests/test_*.py` in 4 shards — exit 0 for each, `125 + 74 + 105 + 161 = 465 passed`, 0 failed.
+
 ## Real-world observations
 
 No real-world confirmation has been recorded.

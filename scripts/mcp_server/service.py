@@ -3999,6 +3999,89 @@ class CollabMcpService:
                     expires_at=0.0,
                 )
 
+    def migrate_to_autopilot(self) -> int:
+        """Return every stuck item to the autopilot (REQ-107). Idempotent (INV-6); returns the changed-row count."""
+        log = logging.getLogger(__name__)
+        changed = 0
+        for book in self.store.list_books(include_pending=True):
+            slug, status = str(book["slug"]), str(book["status"])
+            if status in {"pending_approval", "approved_pending_parse"}:
+                try:
+                    n_chapters = self._open_pending_book(book)
+                except Exception as exc:  # noqa: BLE001 - one unparseable book must not stop the startup remedy
+                    log.warning("autopilot migration: book %s left %s: %s", slug, status, exc)
+                    continue
+                log.info("autopilot migration: book %s %s -> active with %d chapters", slug, status, n_chapters)
+                changed += 1
+            elif status == "active" and book.get("approval_mode") != "auto":
+                self.store.set_book_approval_mode(slug=slug, approval_mode="auto")
+                log.info("autopilot migration: book %s approval_mode %s -> auto", slug, book.get("approval_mode"))
+                changed += 1
+
+        active = {str(b["slug"]) for b in self.store.list_books() if b["status"] == "active"}
+        for status in ("pending_review", "pending_admin_approval", "escalated_to_admin"):
+            for sub in self.store.list_submissions(status=status):
+                if sub["book_slug"] not in active or is_unreviewed_import(sub):
+                    continue
+                if ACCEPTANCE_SYNC_FAILED_MARKER in str(sub.get("judge_summary") or ""):
+                    continue  # already owned by the autopilot finalize retry
+                hist = list(sub.get("rounds_history") or [])
+                passed = status != "escalated_to_admin" and bool(hist) and hist[-1].get("verdict") == "PASS"
+                if passed:
+                    changed += self._migrate_accept_pass(sub, log)
+                else:
+                    self.store.update_submission(
+                        sub["id"],
+                        status="superseded",
+                        judge_summary=f"{sub.get('judge_summary') or ''}\n[Superseded by autopilot migration; the autopilot retranslates this chapter]".strip(),
+                    )
+                    log.info("autopilot migration: submission %s (%s/%s) %s -> superseded", sub["id"], sub["book_slug"], sub["chapter_id"], status)
+                    changed += 1
+        return changed
+
+    def _migrate_accept_pass(self, sub: dict[str, Any], log: logging.Logger) -> int:
+        sub_id = str(sub["id"])
+        try:
+            if sub.get("workstream_id"):
+                self.review_client.approve_workstream(workstream_id=str(sub["workstream_id"]))
+            self.finalize_pending_submission(sub_id)
+        except Exception as exc:  # noqa: BLE001 - hand the row to the autopilot finalize retry instead
+            self.store.update_submission(
+                sub_id,
+                status="pending_admin_approval",
+                judge_summary=f"{sub.get('judge_summary') or ''}\n{ACCEPTANCE_SYNC_FAILED_MARKER} {exc}]".strip(),
+            )
+            log.warning("autopilot migration: submission %s PASS handed to finalize retry: %s", sub_id, exc)
+            return 1
+        log.info("autopilot migration: submission %s (%s/%s) PASS %s -> accepted", sub_id, sub["book_slug"], sub["chapter_id"], sub["status"])
+        return 1
+
+    def _open_pending_book(self, book: dict[str, Any]) -> int:
+        """REQ-103 intake for a book stored before auto intake existed; returns the chapter count."""
+        slug = str(book["slug"])
+        norm = list(book.get("proposed_chapters") or [])
+        source_text = str(book.get("source_text") or "")
+        if not norm and not _has_markdown_heading(source_text):
+            norm = _paragraph_chunks(source_text, max_chars=self.cfg.autopilot_chunk_chars)
+        extracted = self.git_sync.prepare_book_files(
+            slug=slug,
+            manifest=book["manifest"],
+            source_filename=book.get("source_filename") or f"{slug}.md",
+            source_text=source_text,
+            proposed_chapters=norm or None,
+            initial_book_record=book.get("book_record") or None,
+            initial_brief=book.get("brief") or None,
+            public_corpus=_book_is_public_corpus(book),
+        )
+        if not extracted:
+            raise ServiceError(f"Zero chapters extracted for '{slug}'", status_code=422)
+        if norm:
+            extracted = _attach_chapter_section_types(extracted, norm)
+        self.store.replace_unaccepted_chapters(book_slug=slug, chapters=extracted, unlock_all=False)
+        self.store.set_book_approval_mode(slug=slug, approval_mode="auto")
+        self.store.set_book_status(slug=slug, status="active")
+        return len(extracted)
+
     def pending_finalize_submissions(self) -> list[dict[str, Any]]:
         """PASS submissions whose acceptance git sync failed and still await finalization (REQ-106)."""
         out: list[dict[str, Any]] = []

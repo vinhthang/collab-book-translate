@@ -2828,6 +2828,8 @@ def create_app(
         if getattr(route, "path", "") in {"/sse", "/messages"}:
             starlette_app.routes.insert(0, route)
 
+    if eff_service.cfg.autopilot_enabled:
+        eff_service.migrate_to_autopilot()
     autopilot.start_autopilot_thread(eff_service)
 
     return RequestContextMiddleware(

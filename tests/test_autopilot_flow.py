@@ -584,3 +584,142 @@ def test_ac_105_2_unreviewed_import_is_reviewed_not_stuck(tmp_path: Path) -> Non
         assert _statuses(store)["ch01"] == "accepted"
     finally:
         store.close()
+
+
+# ---------------------------------------------------------------------------
+# REQ-107: remedy migration
+# ---------------------------------------------------------------------------
+
+
+def _sub(store: Any, slug: str, status: str, *, verdict: str, ws: str = "ws-x", handle: str = "legacy-agent") -> dict[str, Any]:
+    return store.create_submission(
+        book_slug=slug,
+        chapter_id="ch01",
+        author_actor_id=f"agent:{handle}",
+        author_handle=handle,
+        engine_model="gpt",
+        status=status,
+        round_number=3 if status == "escalated_to_admin" else 1,
+        max_rounds=3,
+        workstream_id=ws,
+        revision_token_sha256="m" * 64,
+        translation_xml=_segment(1).replace("</original>", f"</original><translate>{_VI_TEXT}</translate>"),
+        final_txt=_VI_TEXT,
+        additions={"proposals": []},
+        open_findings=[],
+        security_flags=[],
+        judge_summary="legacy",
+        rounds_history=[{"round_number": 1, "type": "translation_round", "verdict": verdict}],
+    )
+
+
+def _pending_book(store: Any, slug: str, status: str = "pending_approval") -> None:
+    store.upsert_book(
+        slug=slug,
+        title="Pending Tale",
+        author="Author",
+        source_lang="en",
+        target_lang="vi",
+        genre="fiction",
+        license_id="CC0-1.0",
+        license_url="https://creativecommons.org/publicdomain/zero/1.0/",
+        status=status,
+        glossary_sha="",
+        book_record={},
+        manifest={"slug": slug, "title": "Pending Tale", "source_lang": "en", "target_lang": "vi", "license": "CC0-1.0"},
+        proposed_by="someone",
+        approval_mode="peer",
+        source_text="# One\n\nThe quiet river ran east.\n\n# Two\n\nThe hill stood still.\n",
+        source_filename=f"{slug}.md",
+    )
+
+
+def _mixed_store(store: Any) -> dict[str, dict[str, Any]]:
+    _pending_book(store, "pending-tale")
+    _active_book(store, slug="peer-book", chapters=1, mode="peer")
+    _active_book(store, slug="esc-book", chapters=1)
+    _active_book(store, slug="held-book", chapters=1, mode="manual")
+    return {
+        "pass": _sub(store, "peer-book", "pending_review", verdict="PASS"),
+        "esc": _sub(store, "esc-book", "escalated_to_admin", verdict="BLOCK"),
+        "held_block": _sub(store, "held-book", "pending_admin_approval", verdict="BLOCK"),
+    }
+
+
+def test_ac_107_1_migrate_mixed_store(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    _cfg, store, _rs, svc = _build_env(tmp_path)
+    subs = _mixed_store(store)
+    try:
+        with caplog.at_level(logging.INFO, logger="scripts.mcp_server.service"):
+            changed = svc.migrate_to_autopilot()
+        assert store.get_book("pending-tale")["status"] == "active"
+        assert store.get_book("pending-tale")["approval_mode"] == "auto"
+        assert _statuses(store, "pending-tale") == {"ch01": "open", "ch02": "locked_seed"}
+        assert store.get_submission(subs["pass"]["id"])["status"] == "accepted"
+        assert _statuses(store, "peer-book") == {"ch01": "accepted"}
+        assert store.get_submission(subs["esc"]["id"])["status"] == "superseded"
+        assert _statuses(store, "esc-book") == {"ch01": "open"}
+        assert store.get_submission(subs["held_block"]["id"])["status"] == "superseded"
+        assert {b["slug"]: b["approval_mode"] for b in store.list_books() if b["status"] in {"active", "published"}} == {
+            "pending-tale": "auto",
+            "peer-book": "auto",
+            "esc-book": "auto",
+            "held-book": "auto",
+        }
+        # pending book, 2 mode changes (peer-book, held-book), PASS accepted, 2 superseded
+        assert changed == 6
+        lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("autopilot migration:")]
+        assert len(lines) == 6
+        assert any("pending-tale" in m for m in lines) and any(subs["esc"]["id"] in m for m in lines)
+    finally:
+        store.close()
+
+
+def test_ac_107_2_migrate_idempotent(tmp_path: Path) -> None:
+    _cfg, store, _rs, svc = _build_env(tmp_path)
+    _mixed_store(store)
+    try:
+        assert svc.migrate_to_autopilot() > 0
+        assert svc.migrate_to_autopilot() == 0
+    finally:
+        store.close()
+
+
+def test_ac_107_2_migrate_exclusions(tmp_path: Path) -> None:
+    _cfg, store, _rs, svc = _build_env(tmp_path)
+    _pending_book(store, "flagged-tale", status="flagged_security")
+    _pending_book(store, "rejected-tale", status="rejected")
+    _active_book(store, slug="flag-active", chapters=1)
+    store.set_book_status(slug="flag-active", status="flagged_security")
+    esc = _sub(store, "flag-active", "escalated_to_admin", verdict="BLOCK")
+    _active_book(store, slug="import-book", chapters=1)
+    imported = _sub(store, "import-book", "pending_review", verdict="IMPORTED", ws="")
+    try:
+        assert svc.migrate_to_autopilot() == 0
+        assert store.get_book("flagged-tale")["status"] == "flagged_security"
+        assert store.get_book("rejected-tale")["status"] == "rejected"
+        assert store.list_chapters("flagged-tale") == [] and store.list_chapters("rejected-tale") == []
+        assert store.get_submission(esc["id"])["status"] == "escalated_to_admin"
+        # An unreviewed import has no review verdict yet; the autopilot reviews it (INV-1).
+        assert store.get_submission(imported["id"])["status"] == "pending_review"
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_ac_107_2_migrate_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
+    import dataclasses
+
+    from scripts.mcp_server.app import create_app
+
+    _cfg, store, _rs, svc = _build_env(tmp_path)
+    svc.cfg = dataclasses.replace(svc.cfg, autopilot_enabled=enabled)
+    monkeypatch.setattr(autopilot, "start_autopilot_thread", lambda service, **kw: None)
+    _pending_book(store, "pending-tale")
+    try:
+        create_app(cfg=svc.cfg, service=svc)
+        assert store.get_book("pending-tale")["status"] == ("active" if enabled else "pending_approval")
+    finally:
+        store.close()
