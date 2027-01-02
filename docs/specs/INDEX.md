@@ -24,4 +24,4 @@
 | `2026-11-30-collab-mcp-flow-health-and-role-alerts` | Pipeline Flow Visibility & Two-Tier Role-Shortage Alerts (`v4.11.0`) | In-Testing | REQ-093..REQ-095 | ADR-048 | [spec](./2026-11-30-collab-mcp-flow-health-and-role-alerts/spec.md) |
 | `2026-12-08-collab-wake-multiplexer` | Zero-LLM 15-Minute Wake Multiplexer & Per-Role Idle Dispatcher | In-Testing | REQ-096..REQ-100 | ADR-049..ADR-050 | [spec](./2026-12-08-collab-wake-multiplexer/spec.md) |
 | `2027-01-01-collab-mcp-telegram-intake-support` | Telegram Intake Support (`submitter_ref`, Persisted `rejection_reason`, & Proposer Export) | Planning | REQ-101..REQ-102, REQ-109 | None | [spec](./2027-01-01-collab-mcp-telegram-intake-support/spec.md) |
-| `2027-01-02-collab-autopilot-flow` | Autopilot Flow: Submit → Chunk → Translate → Review → Done, No Human Gates or Countdowns | In-Progress | REQ-103..REQ-108 | ADR-051..ADR-052 | [spec](./2027-01-02-collab-autopilot-flow/spec.md) |
+| `2027-01-02-collab-autopilot-flow` | Autopilot Flow: Submit → Chunk → Translate → Review → Done, No Human Gates or Countdowns | In-Testing | REQ-103..REQ-108 | ADR-051..ADR-052 | [spec](./2027-01-02-collab-autopilot-flow/spec.md) |

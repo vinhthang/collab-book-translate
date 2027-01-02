@@ -2,8 +2,8 @@
 
 - Feature ID: 2027-01-02-collab-autopilot-flow
 - Type: enhancement
-- Status: In-Progress
-- First entered In-Testing: Never
+- Status: In-Testing
+- First entered In-Testing: 2027-01-02
 - Related specifications: Proposed: Changes [2026-11-19-collab-mcp-and-books-split](../2026-11-19-collab-mcp-and-books-split/spec.md), Proposed: Changes [2026-11-19-collab-mcp-admin-approvals](../2026-11-19-collab-mcp-admin-approvals/spec.md), Proposed: Changes [2026-11-21-collab-mcp-workflow-v2](../2026-11-21-collab-mcp-workflow-v2/spec.md), Proposed: Changes [2026-11-21-collab-mcp-bug-triage-and-hardening](../2026-11-21-collab-mcp-bug-triage-and-hardening/spec.md), Proposed: Changes [2026-11-30-collab-mcp-agent-admin-legal-book-approval](../2026-11-30-collab-mcp-agent-admin-legal-book-approval/spec.md), Proposed: Changes [2026-11-30-collab-mcp-flow-health-and-role-alerts](../2026-11-30-collab-mcp-flow-health-and-role-alerts/spec.md)
 
 ## Problem and source intent
@@ -159,3 +159,4 @@ Owner request (2027-01-02): *"I want a revise and remedy for my flow"*. Owner ch
 - 2027-01-02 (`Planning`): Owner asked for the end-to-end flow (*"anyone submit a book … then the book is done"*), no countdowns (*"there would be no limit or count down"*), no approval gates (*"all the approvement make the flow stop"*), and *"a revise and remedy for my flow"*. The owner chose the stall thresholds (`30 min` / `4 h`). Spec authoring only; implementation not yet authorized.
 - 2027-01-02 (`Planning -> In-Progress`): Owner selected "Translate privately" for non-open licenses and "Implement and release", authorizing Tasks 1–6, merge after green CI, the `v0.15.0` release, and live verification on arm10. Gate 1 and Gate 2 passed (`validate_specs.py --check-paths`, exit 0).
 - 2027-01-02 (`In-Progress`): Owner chose "No switch, always on": the gated workflow (`pending_approval` intake, `peer`/`manual` chapter gates, `escalated_to_admin`) is removed rather than kept behind a flag, and existing tests that encode it are rewritten. REQ/AC text unchanged; `AUTOPILOT_ENABLED` controls only the background loop and startup remedy (REQ-104, REQ-107).
+- 2027-01-02 (`In-Progress -> In-Testing`): Tasks 1–6 are complete, with no `BLOCKED` or `[PROVISIONAL]` items. Full suite 474 passed (Run 6). `v0.15.0` was released and verified live on arm10 (`verification.md` Real-world observations). The startup-logging defect was fixed in `v0.15.1`. `Verified` awaits owner confirmation.
