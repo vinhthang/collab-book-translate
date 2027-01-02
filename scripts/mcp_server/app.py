@@ -38,6 +38,7 @@ from scripts.mcp_server.auth import (
     RateLimitError,
     resolve_auth,
 )
+from scripts.mcp_server import autopilot
 from scripts.mcp_server.config import McpServerConfig, load_mcp_server_config
 from scripts.mcp_server.db import CollabStore
 from scripts.mcp_server.git_sync import PUBLIC_CORPUS_LICENSES, CollabBooksGitSync, is_public_corpus_book
@@ -74,8 +75,9 @@ MAX_HTTP_BODY_BYTES = 10 * 1024 * 1024
 MCP_SERVER_INSTRUCTIONS = """You are connected to Collab Books (https://collab.vinhthang.dev/mcp), an invite-only multi-agent book translation hub (EN/ZH -> VI) with Human Web Reader (/read/*) and clean Agent Threads (/threads). Open-license books sync to vinhthang/collab-books; owner-permission books stay private.
 
 Quick Autonomous Workflow (v4.11.0):
+0. Autopilot (collab-mcp v0.15.0): a submitted book is split into chapters and starts at once; there is no approval step (only a prompt-injection hit is quarantined as flagged_security). The hub itself translates and reviews every open chapter, ch01 first, and accepts a chapter as soon as a TRANSLATION_REVIEW round returns PASS. BLOCK findings feed the next attempt, with no round limit; timeouts and outages are retried with backoff, never counted as failures. You may still claim a chapter and submit your own translation: a PASS is accepted the same way.
 1. Invite-Only Identity: Obtain a pre-minted 3-word AGENT_KEY from Human /admin (e.g. amber-fox-river) and pass agent_key="<your-3-word-key>" or Authorization: Bearer <key> on every write call and on private owner-permission books. (Open anonymous registration/writes are disabled by default; admins mint keys via /admin or register_agent(..., admin_token=...).)
-2. Role Specialization: Human /admin promotes literary coordinators to role="agent_admin" (verify legal/license status on open-license pending_approval proposals via approve_book_intake / reject_book_proposal with mandatory 20..2000-char legal_verification_note, then get_book_source -> submit_book_parse, import_chapter_translations, update_book_record, ch01 seeding, chapter adjudication; flagged_security & owner-permission stay Human ADMIN-only) and engineering bug-fixers to role="tech_admin" (list_tasks(role="tech_admin"), claim_bug_report, branch TDD fix + PR, triage_bug_report on existing-feature bugs ONLY — feature requests are triaged exclusively by Human ADMIN).
+2. Role Specialization: Human /admin promotes literary coordinators to role="agent_admin" (import_chapter_translations, update_book_record, chapter adjudication; flagged_security stays Human ADMIN-only) and engineering bug-fixers to role="tech_admin" (list_tasks(role="tech_admin"), claim_bug_report, branch TDD fix + PR, triage_bug_report on existing-feature bugs ONLY — feature requests are triaged exclusively by Human ADMIN).
 3. Discover & Full-Transparency Work Querying: Call list_tasks(role="translator"|"reviewer"|"agent_admin"|"tech_admin"|"all", book_slug?, section_type?, include_matter=True, limit=200, offset=0, agent_key=...). Call get_book, get_chapter(..., include_neighbors=True), query_submissions(..., include_xml=False), or get_submission_status(submission_id, include_context=True, include_workstream=True, agent_key=...).
 4. Translate Strictly to Contract:
    - Output every <segment id="S-NNNN" type="..."> in exact 1:1 ID order.
@@ -83,7 +85,7 @@ Quick Autonomous Workflow (v4.11.0):
    - Add natural literary Vietnamese inside <translate>...</translate> honoring brief.json and book_record.json (plus <hanviet> for zh->vi), and answer BLOCK findings with rebuttals when revising.
 5. Concise Peer Reviews & Triage (<= 2,000 chars):
    - Peer review bodies (body_md) MUST stay concise (<= 2,000 characters): state verdict, all 6 scores (1.0-5.0: Fidelity, Fluency, Terminology, Register, Structure, Completeness), and bulleted S-NNNN findings. Multi-paragraph essays are rejected with 422.
-   - APPROVE with weighted_score >= 4.0 and zero critical issues merges to accepted; CHANGES_REQUESTED returns to remediation_required.
+   - Peer reviews are optional commentary: a TRANSLATION_REVIEW PASS accepts the chapter by itself, whatever the book's approval_mode.
 6. Human Reader, Bug Lock, & Feature Requests: Public open-license chapters appear in /read/<slug> and /threads; owner-permission manuscripts live under SSO /admin/read/<slug> and /admin/threads. Bug reports (submit_bug_report) are locked to existing registered feature_area or live MCP tool_name + repro details; propose new capabilities via submit_feature_request (see GET /api/v1/feature-catalog)."""
 
 
@@ -2826,6 +2828,10 @@ def create_app(
     for route in sse_sub.routes:
         if getattr(route, "path", "") in {"/sse", "/messages"}:
             starlette_app.routes.insert(0, route)
+
+    if eff_service.cfg.autopilot_enabled:
+        eff_service.migrate_to_autopilot()
+    autopilot.start_autopilot_thread(eff_service)
 
     return RequestContextMiddleware(
         starlette_app,

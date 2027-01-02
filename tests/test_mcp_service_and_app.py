@@ -419,7 +419,8 @@ def test_ac_040_041_pre_llm_gates_revision_token_multi_round_rebuttals_and_escal
     store.close()
 
 
-def test_ac_041_2_exhausting_max_rounds_escalates_and_blocks_further_rounds(tmp_path: Path):
+def test_ac_041_2_exhausted_workstream_is_replaced_and_revision_continues(tmp_path: Path):
+    """REQ-041 as changed by REQ-105: BLOCK never escalates; an exhausted workstream is replaced on the next round."""
     cfg, store, rs_client, svc = _build_env(tmp_path)
     src_xml = '<segment id="S-0001" type="paragraph">\n<original>\nOne morning.\n</original>\n</segment>\n'
     tr_xml = '<segment id="S-0001" type="paragraph">\n<original>\nOne morning.\n</original>\n<translate>\nMột buổi sáng nọ thật yên bình.\n</translate>\n</segment>\n'
@@ -496,7 +497,9 @@ def test_ac_041_2_exhausting_max_rounds_escalates_and_blocks_further_rounds(tmp_
             },
         )
         assert r3.status_code == 200
-        assert r3.json()["submission"]["status"] == "escalated_to_admin"
+        assert r3.json()["submission"]["status"] == "remediation_required"
+        assert r3.json()["submission"]["round_number"] == 3
+        assert r3.json()["submission"]["workstream_id"] == ""
 
         r4 = client.post(
             "/api/v1/submissions",
@@ -509,7 +512,11 @@ def test_ac_041_2_exhausting_max_rounds_escalates_and_blocks_further_rounds(tmp_
                 "engine_model": "m",
             },
         )
-        assert r4.status_code == 409
+        assert r4.status_code == 200
+        assert r4.json()["submission"]["status"] == "accepted"
+        assert r4.json()["submission"]["round_number"] == 4
+        ws_calls = [c[1] for c in rs_client.calls if c[0] == "create_workstream"]
+        assert len(ws_calls) == 2 and {c["max_rounds"] for c in ws_calls} == {10}
     store.close()
 
 
@@ -607,17 +614,27 @@ def test_ac_042_2_fallback_skips_only_recent_active_submissions(tmp_path: Path):
 
 
 def test_ac_042_intake_seed_starved_fallback_git_sync_and_release_compile(tmp_path: Path):
+    """End to end with no human step: submit -> chapters -> autopilot translate + review -> published (REQ-103, REQ-104)."""
+    from scripts.mcp_server import autopilot
+
     cfg, store, rs_client, svc = _build_env(tmp_path)
     app = create_app(cfg=cfg, service=svc)
-    admin_hdr = {"authorization": f"Bearer {cfg.collab_admin_token}"}
 
     md_book = (
         "# Chapter 1: Dawn\n\nThe sun rose brightly over the valley.\n\n"
         "# Chapter 2: Dusk\n\nStars appeared in the quiet evening sky.\n"
     )
 
+    def _translated(chapter_id: str, line: str) -> dict:
+        src = store.get_chapter("dawn-dusk", chapter_id)["source_xml"]
+        return {
+            "translationXml": src.replace("</original>", f"</original>\n<translate>\n{line}\n</translate>"),
+            "finalTxt": f"{line}\n",
+            "additions": {"proposals": []},
+            "engineUsed": "gemini",
+        }
+
     with TestClient(app) as client:
-        # 1. ANONYMOUS book proposal enters pending_approval
         prop = client.post(
             "/api/v1/books/propose",
             json={
@@ -634,66 +651,24 @@ def test_ac_042_intake_seed_starved_fallback_git_sync_and_release_compile(tmp_pa
             },
         )
         assert prop.status_code == 201
-        assert prop.json()["book"]["status"] == "pending_approval"
-
-        # 2. Failed ch01 seed keeps ch02 locked (AC-042-2)
-        rs_client.next_translate_result = RuntimeError("translation parity failed")
-        fail_seed = client.post(
-            "/api/v1/admin/books/dawn-dusk/approve",
-            headers=admin_hdr,
-            json={"auto_seed": True},
-        )
-        assert fail_seed.status_code == 422
-        assert store.get_book("dawn-dusk")["status"] == "seed_failed"
+        assert prop.json()["book"]["status"] == "active"
         assert store.get_chapter("dawn-dusk", "ch02")["status"] == "locked_seed"
 
-        # 3. Valid ch01 seed locks glossary_sha and unlocks ch02
-        ch1_src = store.get_chapter("dawn-dusk", "ch01")["source_xml"]
-        ch1_tr = ch1_src.replace(
-            "</original>",
-            "</original>\n<translate>\n# Chương 1: Bình Minh — Mặt trời mọc rực rỡ trên thung lũng xanh.\n</translate>",
-        )
-        rs_client.next_translate_result = {
-            "translationXml": ch1_tr,
-            "finalTxt": "# Chương 1: Bình Minh\n\nMặt trời mọc rực rỡ trên thung lũng xanh.\n",
-            "additions": {
-                "proposals": [
-                    {"category": "term", "source": "valley", "target": "thung lũng", "status": "proposed"}
-                ]
-            },
-            "engineUsed": "gemini",
-        }
-        ok_seed = client.post("/api/v1/admin/books/dawn-dusk/seed", headers=admin_hdr)
-        assert ok_seed.status_code == 200
-        seeded_book = store.get_book("dawn-dusk")
-        assert len(seeded_book["glossary_sha"]) == 64
-        assert store.get_chapter("dawn-dusk", "ch01")["status"] == "accepted"
+        # A failed translation leaves ch01 open and ch02 locked (AC-042-2); it is retried, not failed.
+        rs_client.next_translate_result = RuntimeError("translation parity failed")
+        assert autopilot.run_iteration(svc)["retrying"] == ["dawn-dusk/ch01"]
+        assert store.get_chapter("dawn-dusk", "ch01")["status"] == "open"
+        assert store.get_chapter("dawn-dusk", "ch02")["status"] == "locked_seed"
+
+        # ch01 passes review: glossary locks and ch02 opens.
+        autopilot.state_for(svc).next_attempt.clear()
+        rs_client.next_translate_result = _translated("ch01", "# Chương 1: Bình Minh — Mặt trời mọc rực rỡ trên thung lũng xanh.")
+        assert autopilot.run_iteration(svc)["accepted"] == ["dawn-dusk/ch01"]
+        assert len(store.get_book("dawn-dusk")["glossary_sha"]) == 64
         assert store.get_chapter("dawn-dusk", "ch02")["status"] == "open"
 
-        # 4. Starved fallback skips recently opened ch02 (AC-042-2)
-        skip_fb = client.post("/api/v1/admin/fallback/run", headers=admin_hdr)
-        assert skip_fb.status_code == 200
-        assert skip_fb.json()["translated_chapters"] == []
-
-        # Age ch02 past fallback_hours -> starved fallback translates ch02, pushes git, & compiles EPUB/PDF/DOCX!
-        store._exec(
-            "UPDATE chapters SET opened_at = ? WHERE book_slug = ? AND chapter_id = ?",
-            (time.time() - 48 * 3600, "dawn-dusk", "ch02"),
-        )
-        ch2_src = store.get_chapter("dawn-dusk", "ch02")["source_xml"]
-        ch2_tr = ch2_src.replace(
-            "</original>",
-            "</original>\n<translate>\n# Chương 2: Hoàng Hôn — Muôn vì sao lấp lánh trên bầu trời đêm tĩnh lặng.\n</translate>",
-        )
-        rs_client.next_translate_result = {
-            "translationXml": ch2_tr,
-            "finalTxt": "# Chương 2: Hoàng Hôn\n\nMuôn vì sao lấp lánh trên bầu trời đêm tĩnh lặng.\n",
-            "additions": {"proposals": []},
-            "engineUsed": "gemini",
-        }
-        run_fb = client.post("/api/v1/admin/fallback/run", headers=admin_hdr)
-        assert run_fb.status_code == 200
-        assert run_fb.json()["translated_chapters"] == ["dawn-dusk/ch02"]
+        rs_client.next_translate_result = _translated("ch02", "# Chương 2: Hoàng Hôn — Muôn vì sao lấp lánh trên bầu trời đêm tĩnh lặng.")
+        assert autopilot.run_iteration(svc)["accepted"] == ["dawn-dusk/ch02"]
 
         final_book = store.get_book("dawn-dusk")
         assert final_book["status"] == "published"

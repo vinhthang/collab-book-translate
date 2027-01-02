@@ -696,10 +696,13 @@ function renderFlowAlertsClient(data) {
     const sev = String(a.severity || 'info');
     const cls = sev === 'critical' ? 'flow-alert-critical' : (sev === 'warning' ? 'flow-alert-warning' : 'flow-alert-info');
     const bCls = sev === 'critical' ? 'badge-danger' : (sev === 'warning' ? 'badge-warn' : 'badge-info');
-    const lbl = sev === 'critical' ? 'BLOCKED · CRITICAL' : (sev === 'warning' ? 'PAUSED · OFFLINE' : 'HUMAN ADMIN');
+    const stalled = a.code === 'autopilot_stalled';
+    const lbl = stalled
+      ? (sev === 'critical' ? 'STALLED · CRITICAL' : 'STALLED')
+      : (sev === 'critical' ? 'BLOCKED · CRITICAL' : (sev === 'warning' ? 'PAUSED · OFFLINE' : 'HUMAN ADMIN'));
     const books = (a.affected_books || []).slice(0, 4).map(b => '<code>' + escHtml(b.slug || b.title || '') + '</code> (' + escHtml(b.title || '') + ')').join(', ');
     const booksLine = books ? '<div class="flow-alert-meta">Affected: ' + books + '</div>' : '';
-    const countsLine = sev === 'info'
+    const countsLine = (sev === 'info' || stalled)
       ? ''
       : ' · Need &ge;' + Number(a.required_min || 1) + ' <code>' + escHtml(a.required_role || '') + '</code> (active: ' + Number(a.active_count || 0) + ' / registered: ' + Number(a.registered_count || 0) + ')';
     return '<div class="flow-alert ' + cls + '">' +
@@ -1706,7 +1709,11 @@ def _render_flow_alerts_html(flow_health: dict[str, Any]) -> str:
         sev = str(a.get("severity") or "info")
         cls = "flow-alert-critical" if sev == "critical" else ("flow-alert-warning" if sev == "warning" else "flow-alert-info")
         b_cls = "badge-danger" if sev == "critical" else ("badge-warn" if sev == "warning" else "badge-info")
-        lbl = "BLOCKED · CRITICAL" if sev == "critical" else ("PAUSED · OFFLINE" if sev == "warning" else "HUMAN ADMIN")
+        stalled = a.get("code") == "autopilot_stalled"
+        if stalled:
+            lbl = "STALLED · CRITICAL" if sev == "critical" else "STALLED"
+        else:
+            lbl = "BLOCKED · CRITICAL" if sev == "critical" else ("PAUSED · OFFLINE" if sev == "warning" else "HUMAN ADMIN")
         books_list = [
             f"<code>{_esc(b.get('slug') or b.get('title') or '')}</code> ({_esc(b.get('title') or '')})"
             for b in (a.get("affected_books") or [])[:4]
@@ -1714,7 +1721,7 @@ def _render_flow_alerts_html(flow_health: dict[str, Any]) -> str:
         books_line = f'<div class="flow-alert-meta">Affected: {", ".join(books_list)}</div>' if books_list else ""
         counts_line = (
             ""
-            if sev == "info"
+            if sev == "info" or stalled
             else (
                 f" &middot; Need &ge;{int(a.get('required_min') or 1)} <code>{_esc(a.get('required_role') or '')}</code> "
                 f"(active: {int(a.get('active_count') or 0)} / registered: {int(a.get('registered_count') or 0)})"
@@ -1777,7 +1784,31 @@ def _render_flow_pipeline_html(flow_health: dict[str, Any]) -> str:
             f'<div class="flow-stage-sub">{role_bit}</div>'
             f'</button>'
         )
-    return f'<div class="flow-role-bar">{"".join(pills)}</div><div class="flow-strip">{"".join(cards)}</div>'
+    return (
+        f'<div class="flow-role-bar">{"".join(pills)}</div><div class="flow-strip">{"".join(cards)}</div>'
+        f"{_render_autopilot_progress_html(flow_health)}"
+    )
+
+
+def _render_autopilot_progress_html(flow_health: dict[str, Any]) -> str:
+    """Per-chapter autopilot stage and attempts for books in flight (REQ-108)."""
+    rows: list[str] = []
+    for book in (flow_health.get("autopilot") or {}).get("books") or []:
+        slug = _esc(book.get("slug") or "")
+        for ch in book.get("chapters") or []:
+            if ch.get("stage") == "accepted":
+                continue
+            rows.append(
+                f'<tr data-autopilot-book="{slug}"><td><code>{slug}</code></td>'
+                f"<td>{_esc(ch.get('chapter_id') or '')}</td><td>{_esc(ch.get('stage') or '')}</td>"
+                f"<td>{int(ch.get('attempts') or 0)}</td><td>{_esc(ch.get('last_activity') or '')}</td></tr>"
+            )
+    if not rows:
+        return ""
+    return (
+        '<table class="tbl autopilot-progress"><thead><tr><th>Book</th><th>Chapter</th><th>Stage</th>'
+        f'<th>Attempts</th><th>Last activity</th></tr></thead><tbody>{"".join(rows)}</tbody></table>'
+    )
 
 
 def _render_admin_html(

@@ -42,6 +42,12 @@ class McpServerConfig:
     bug_accept_webhook_secret: str = ""
     bug_github_repo: str = "vinhthang/collab-book-translate"
     bug_auto_github_issue: bool = False
+    # Autopilot background loop (REQ-104). The loader enables it; direct construction (tests) leaves it off
+    # so iterations are driven explicitly.
+    autopilot_enabled: bool = False
+    autopilot_interval_seconds: int = 60
+    autopilot_max_parallel: int = 1
+    autopilot_chunk_chars: int = 12000
 
 
 def load_mcp_server_config() -> McpServerConfig:
@@ -112,4 +118,8 @@ def load_mcp_server_config() -> McpServerConfig:
         bug_accept_webhook_secret=os.environ.get("BUG_ACCEPT_WEBHOOK_SECRET", "").strip(),
         bug_github_repo=os.environ.get("BUG_GITHUB_REPO", "vinhthang/collab-book-translate").strip(),
         bug_auto_github_issue=bug_auto_gh,
+        autopilot_enabled=os.environ.get("AUTOPILOT_ENABLED", "true").strip().lower() in {"1", "true", "yes"},
+        autopilot_interval_seconds=max(5, int(os.environ.get("AUTOPILOT_INTERVAL_SECONDS", "60"))),
+        autopilot_max_parallel=min(4, max(1, int(os.environ.get("AUTOPILOT_MAX_PARALLEL", "1")))),
+        autopilot_chunk_chars=max(1000, int(os.environ.get("AUTOPILOT_CHUNK_CHARS", "12000"))),
     )

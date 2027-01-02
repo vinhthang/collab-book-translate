@@ -20,6 +20,9 @@ ACTIONABLE_SUBMISSION_STATUSES = frozenset(
     }
 )
 SEVERITY_RANK = {"critical": 0, "warning": 1, "info": 2}
+# REQ-108: a book in flight with no change for longer than these is stalled. Strictly greater-than.
+STALL_WARNING_SECONDS = 1800.0
+STALL_CRITICAL_SECONDS = 14400.0
 STATUS_ROLLUP = ("critical", "warning", "human_action", "healthy")
 
 
@@ -251,6 +254,122 @@ def _build_stage(
     }
 
 
+def _epoch(value: Any) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value or "").strip()
+    if not text:
+        return 0.0
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _epoch_iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z") if ts > 0 else ""
+
+
+def _autopilot_progress(
+    *,
+    books: list[dict[str, Any]],
+    chapters_by_slug: dict[str, list[dict[str, Any]]],
+    submissions: list[dict[str, Any]],
+    autopilot: dict[str, Any],
+    now: float,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Per-chapter stage, attempts and stall alerts for active books (REQ-108). Reads only.
+
+    Activity is book-wide: chapters queued behind a chapter that is moving are not stalled, so a
+    backlog inside one book stays quiet while the book progresses.
+    """
+    attempts = dict(autopilot.get("attempts") or {})
+    in_flight = set(autopilot.get("in_flight") or ())
+    next_attempt = dict(autopilot.get("next_attempt") or {})
+    subs_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for sub in submissions:
+        subs_by_key.setdefault((str(sub.get("book_slug") or ""), str(sub.get("chapter_id") or "")), []).append(sub)
+
+    out_books: list[dict[str, Any]] = []
+    alerts: list[dict[str, Any]] = []
+    for book in books:
+        slug = str(book.get("slug") or "")
+        if str(book.get("status") or "") != "active" or not chapters_by_slug.get(slug):
+            continue
+        chapters = sorted(
+            chapters_by_slug[slug],
+            key=lambda c: (0 if c.get("chapter_id") == "ch01" else 1, int(c.get("chapter_num") or 0)),
+        )
+        book_last = 0.0
+        rows: list[dict[str, Any]] = []
+        for ch in chapters:
+            key = (slug, str(ch.get("chapter_id") or ""))
+            ch_subs = subs_by_key.get(key, [])
+            ch_last = max([_epoch(ch.get("opened_at")), _epoch(ch.get("updated_at"))] + [_epoch(s.get("updated_at")) for s in ch_subs])
+            book_last = max(book_last, ch_last)
+            ch_status = str(ch.get("status") or "")
+            if ch_status == "accepted":
+                stage = "accepted"
+            elif any(str(s.get("status") or "") == "evaluating" for s in ch_subs):
+                stage = "reviewing"
+            elif key in in_flight:
+                stage = "translating"
+            elif float(next_attempt.get(key, 0.0)) > now:
+                stage = "retrying"
+            else:
+                stage = "waiting"
+            rows.append(
+                {
+                    "chapter_id": key[1],
+                    "status": ch_status,
+                    "stage": stage,
+                    "attempts": int(attempts.get(key, 0)),
+                    "last_activity": _epoch_iso(ch_last),
+                }
+            )
+        out_books.append(
+            {
+                "slug": slug,
+                "title": str(book.get("title") or slug),
+                "attempts": sum(r["attempts"] for r in rows),
+                "last_activity": _epoch_iso(book_last),
+                "chapters": rows,
+            }
+        )
+        open_rows = [r for r in rows if r["status"] == "open"]
+        idle = now - book_last
+        if not open_rows or idle <= STALL_WARNING_SECONDS:
+            continue
+        first = open_rows[0]
+        severity = "critical" if idle > STALL_CRITICAL_SECONDS else "warning"
+        alert = _make_alert(
+            code="autopilot_stalled",
+            stage_id="autopilot",
+            stage_label="Autopilot",
+            severity=severity,
+            required_role="autopilot",
+            required_min=0,
+            registered_count=0,
+            active_count=0,
+            affected_count=len(open_rows),
+            affected_books=[_book_ref(book)],
+            tab="books",
+            title=f"No progress on {slug} for {int(idle // 60)} min",
+            message=(
+                f"{slug}/{first['chapter_id']} is {first['stage']} after {first['attempts']} autopilot attempt(s); "
+                f"nothing in the book changed for {int(idle)} s."
+            ),
+            action_hint="Check the autopilot log, review-server health, and AUTOPILOT_ENABLED; the chapter is retried automatically.",
+        )
+        alert["chapter_id"] = first["chapter_id"]
+        alert["idle_seconds"] = int(idle)
+        alerts.append(alert)
+    return out_books, alerts
+
+
 def compute_flow_health(
     *,
     agents: list[dict[str, Any]],
@@ -261,6 +380,9 @@ def compute_flow_health(
     features: Optional[list[dict[str, Any]]] = None,
     scope: str = "admin",
     include_details: bool = True,
+    chapters_by_slug: Optional[dict[str, list[dict[str, Any]]]] = None,
+    autopilot: Optional[dict[str, Any]] = None,
+    now: Optional[float] = None,
 ) -> dict[str, Any]:
     """Compute 8 pipeline stages, role pools, and two-tier staffing/blocker alerts."""
     clean_scope = "public" if (scope or "").strip().lower() == "public" or not include_details else "admin"
@@ -931,6 +1053,23 @@ def compute_flow_health(
         )
     )
 
+    autopilot_books: list[dict[str, Any]] = []
+    if chapters_by_slug is not None:
+        ap = dict(autopilot or {})
+        ap_subs = [
+            s
+            for s in (ap.get("submissions") if ap.get("submissions") is not None else visible_subs)
+            if str(s.get("book_slug") or "") in books_by_slug
+        ]
+        autopilot_books, stall_alerts = _autopilot_progress(
+            books=visible_books,
+            chapters_by_slug=chapters_by_slug,
+            submissions=ap_subs,
+            autopilot=ap,
+            now=datetime.now(timezone.utc).timestamp() if now is None else float(now),
+        )
+        alerts.extend(stall_alerts)
+
     alerts.sort(key=lambda a: (SEVERITY_RANK.get(str(a.get("severity") or ""), 9), str(a.get("stage_id") or "")))
     critical_cnt = sum(1 for a in alerts if a["severity"] == "critical")
     warning_cnt = sum(1 for a in alerts if a["severity"] == "warning")
@@ -963,4 +1102,5 @@ def compute_flow_health(
         "roles": roles_summary,
         "stages": stages,
         "alerts": alerts,
+        "autopilot": {"books": autopilot_books},
     }
