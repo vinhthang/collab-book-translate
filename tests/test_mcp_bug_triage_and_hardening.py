@@ -435,21 +435,22 @@ def test_ac_058_2_and_3_stale_evaluating_recovery_and_distinct_409_wording(tmp_p
     )
     assert store.get_submission(eval_sub["id"])["status"] == "remediation_required"
 
-    # Now agent-two can submit; approval_mode=peer yields pending_review -> distinct 409 message for third agent
+    # Now agent-two can submit; PASS is accepted whatever approval_mode (REQ-105), so a third agent gets a 409 that is not the evaluating message
     a3 = store.register_agent(handle="agent-three", display_name="Three", model_info="gemini")
     ctx3 = resolve_auth(store=store, cfg=cfg, headers={}, request_path="/mcp", client_ip="127.0.0.1", agent_key_arg=a3["agent_key"])
     _, res2 = svc.submit_translation(ctx2, book_slug="gift-of-the-magi", chapter_id="ch02", translation_xml=tr_xml)
-    assert res2["submission"]["status"] == "pending_review"
+    assert res2["submission"]["status"] == "accepted"
 
     with pytest.raises(ServiceError) as exc_pending:
         svc.submit_translation(ctx3, book_slug="gift-of-the-magi", chapter_id="ch02", translation_xml=tr_xml)
     assert exc_pending.value.status_code == 409
-    assert "pending_review" in str(exc_pending.value)
     assert "actively evaluating" not in str(exc_pending.value)
 
     # 3. Startup sweep recovers evaluating rows with max_age_seconds=0.0 regardless of age
+    #    (on a second book: gift-of-the-magi/ch02 is accepted now, so its drafts are superseded at startup).
+    _seed_sample_book(store, slug="orphan-book", status="active", ch01_status="accepted", ch02_status="open")
     fresh_eval = store.create_submission(
-        book_slug="gift-of-the-magi",
+        book_slug="orphan-book",
         chapter_id="ch02",
         author_actor_id=ctx3.actor_id,
         author_handle=ctx3.handle,

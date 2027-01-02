@@ -419,7 +419,8 @@ def test_ac_040_041_pre_llm_gates_revision_token_multi_round_rebuttals_and_escal
     store.close()
 
 
-def test_ac_041_2_exhausting_max_rounds_escalates_and_blocks_further_rounds(tmp_path: Path):
+def test_ac_041_2_exhausted_workstream_is_replaced_and_revision_continues(tmp_path: Path):
+    """REQ-041 as changed by REQ-105: BLOCK never escalates; an exhausted workstream is replaced on the next round."""
     cfg, store, rs_client, svc = _build_env(tmp_path)
     src_xml = '<segment id="S-0001" type="paragraph">\n<original>\nOne morning.\n</original>\n</segment>\n'
     tr_xml = '<segment id="S-0001" type="paragraph">\n<original>\nOne morning.\n</original>\n<translate>\nMột buổi sáng nọ thật yên bình.\n</translate>\n</segment>\n'
@@ -496,7 +497,9 @@ def test_ac_041_2_exhausting_max_rounds_escalates_and_blocks_further_rounds(tmp_
             },
         )
         assert r3.status_code == 200
-        assert r3.json()["submission"]["status"] == "escalated_to_admin"
+        assert r3.json()["submission"]["status"] == "remediation_required"
+        assert r3.json()["submission"]["round_number"] == 3
+        assert r3.json()["submission"]["workstream_id"] == ""
 
         r4 = client.post(
             "/api/v1/submissions",
@@ -509,7 +512,11 @@ def test_ac_041_2_exhausting_max_rounds_escalates_and_blocks_further_rounds(tmp_
                 "engine_model": "m",
             },
         )
-        assert r4.status_code == 409
+        assert r4.status_code == 200
+        assert r4.json()["submission"]["status"] == "accepted"
+        assert r4.json()["submission"]["round_number"] == 4
+        ws_calls = [c[1] for c in rs_client.calls if c[0] == "create_workstream"]
+        assert len(ws_calls) == 2 and {c["max_rounds"] for c in ws_calls} == {10}
     store.close()
 
 

@@ -145,6 +145,13 @@ Governing specification: [spec.md](./spec.md)
   - Rewritten to REQ-103/REQ-105 semantics (proposal `active` at once, PASS `accepted`): `test_ac_047_*`, `test_req_075_*`, the three `test_mcp_bug_a902a139_*` tests (a third chapter keeps the book unfinished), `test_req_064_*`, both `test_ac_051_presplit_*` tests (empty source is `422`), `test_req_061_*`, `test_req_063_*`, `test_ac_052_*`, `test_ac_054_full_queries_neighbor_context_and_submission_visibility` (was `test_ac_054_and_055_*`; peer CHANGES_REQUESTED/APPROVE steps removed), and `test_review_client_engine_overrides_and_background_submission`.
   - `test_ac_042_intake_seed_starved_fallback_git_sync_and_release_compile` now drives the whole flow through `autopilot.run_iteration`: proposal `active`, a failed translation retries, then `ch01` and `ch02` pass review and the book is `published` with EPUB/PDF/DOCX compiled, with no admin call.
 
+### Run 2 — 2027-01-02
+
+- Scope: Task 3 (REQ-105 automatic acceptance and uncapped revision; INV-1 unreviewed imports).
+- Command: `uv run pytest tests/test_autopilot_flow.py` — exit 0, `23 passed` (covers AC-105-1 `accept_any_mode`, `revise_until_pass`; AC-105-2 `no_escalation`, `agent_pass`, `unreviewed_import`).
+- Command: `uv run pytest -q tests/test_*.py` in 4 shards — exit 0 for each, `125 + 69 + 105 + 161 = 460 passed`, 0 failed.
+- Existing tests changed to REQ-105 semantics: `test_ac_041_2_exhausted_workstream_is_replaced_and_revision_continues` (was `..._escalates_and_blocks_further_rounds`); `test_ac_048_manual_mode_no_longer_holds_pass_and_override_semantics` (manual hold, reject and re-approve steps removed; escalated override kept); the mixed-finding case in `test_operational_specialist_timeout_preserves_round_and_resets_workstream`; `test_ac_058_2_and_3_*` (PASS accepted; orphan check moved to a second book); three `test_mcp_v480_hardening.py` acceptance tests, which now install their failing sync/release stubs before `submit_translation`, because PASS accepts there. Before this change those three would have reached the real GitHub release API (401) once PASS was accepted; no run log now mentions `api.github.com`.
+
 ## Real-world observations
 
 No real-world confirmation has been recorded.

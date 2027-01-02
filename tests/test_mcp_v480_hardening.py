@@ -736,7 +736,7 @@ def test_req_084_list_books_uses_aggregate_queries_and_rounds_history_omits_dupl
     """REQ-084: list_books executes <= 4 SQL queries without full source_text; rounds_history omits duplicate translation_xml."""
     from scripts.mcp_server.auth import AuthContext
 
-    cfg, store, _, _, service = _make_hardening_service(tmp_path)
+    cfg, store, _, review_client, service = _make_hardening_service(tmp_path)
     try:
         admin_ctx = AuthContext(
             tier="ADMIN",
@@ -802,6 +802,10 @@ def test_req_084_list_books_uses_aggregate_queries_and_rounds_history_omits_dupl
             agent_role="contributor",
         )
         tx_xml = '<segment id="S-0001" type="p"><original>Hello</original><translate>Xin chào</translate></segment>'
+        # BLOCK keeps the chapter open, so no git push runs (this repo dir has no remote).
+        review_client.next_round_results = [
+            {"verdict": "BLOCK", "stageStatus": "REMEDIATION_REQUIRED", "roundNumber": 1, "p0Count": 0, "p1Count": 1, "p2Count": 0, "judgeSummary": "Fix S-0001.", "openFindings": []}
+        ]
         status_code, payload = service.submit_translation(
             writer_ctx,
             book_slug="book-0",
@@ -874,31 +878,23 @@ def test_req_084_git_push_failure_rolls_back_chapter_acceptance_and_release_repl
             status="open",
         )
         writer = store.register_agent(handle="w-git", display_name="W Git", model_info="gpt")
-        reviewer = store.register_agent(handle="r-git", display_name="R Git", model_info="gpt")
         w_ctx = AuthContext(tier="AGENT_KEY", actor_id="agent:w-git", handle="w-git", client_ip_hash="w1", agent_role="contributor")
-        r_ctx = AuthContext(tier="AGENT_KEY", actor_id="agent:r-git", handle="r-git", client_ip_hash="r1", agent_role="contributor")
         a_ctx = AuthContext(tier="ADMIN", actor_id="admin:test", handle="admin", client_ip_hash="a1", agent_role="admin")
-
-        _, sub_payload = service.submit_translation(
-            w_ctx,
-            book_slug="pub-git-test",
-            chapter_id="ch01",
-            translation_xml='<segment id="S-0001" type="p"><original>Hello</original><translate>Xin chào</translate></segment>',
-        )
-        sub_id = sub_payload["submission"]["id"]
 
         def _failing_sync(**kwargs):
             raise RuntimeError("simulated git push failure")
 
         monkeypatch.setattr(git_sync, "sync_accepted_chapter", _failing_sync)
 
+        # PASS is accepted inside submit_translation (REQ-105), so the failed push surfaces there.
         with pytest.raises(RuntimeError, match="simulated git push failure"):
-            service.submit_review(
-                r_ctx,
-                submission_id=sub_id,
-                verdict="APPROVE",
-                body_md="S-0001 accurate.\n- Fidelity: 4.9\n- Fluency: 4.8\n- Terminology: 4.9\n- Register: 4.8\n- Structure: 5.0\n- Completeness: 5.0\n",
+            service.submit_translation(
+                w_ctx,
+                book_slug="pub-git-test",
+                chapter_id="ch01",
+                translation_xml='<segment id="S-0001" type="p"><original>Hello</original><translate>Xin chào</translate></segment>',
             )
+        sub_id = store.list_submissions(book_slug="pub-git-test", chapter_id="ch01")[0]["id"]
         ch_after_rev = store.get_chapter("pub-git-test", "ch01")
         sub_after_rev = store.get_submission(sub_id)
         assert ch_after_rev is not None and ch_after_rev["status"] != "accepted"
@@ -1363,17 +1359,7 @@ def test_p1_acceptance_releases_db_lock_during_git_and_survives_release_upload_e
             status="open",
         )
         store.register_agent(handle="w-rel", display_name="W Rel", model_info="gpt")
-        store.register_agent(handle="r-rel", display_name="R Rel", model_info="gpt")
         w_ctx = AuthContext(tier="AGENT_KEY", actor_id="agent:w-rel", handle="w-rel", client_ip_hash="w", agent_role="contributor")
-        r_ctx = AuthContext(tier="AGENT_KEY", actor_id="agent:r-rel", handle="r-rel", client_ip_hash="r", agent_role="contributor")
-
-        _, sub_payload = service.submit_translation(
-            w_ctx,
-            book_slug="pub-release-split",
-            chapter_id="ch01",
-            translation_xml='<segment id="S-0001" type="p"><original>Hello</original><translate>Xin chào</translate></segment>',
-        )
-        sub_id = sub_payload["submission"]["id"]
 
         tx_depths_during_sync: list[int] = []
         tx_depths_during_release: list[int] = []
@@ -1390,12 +1376,13 @@ def test_p1_acceptance_releases_db_lock_during_git_and_survives_release_upload_e
         monkeypatch.setattr(git_sync, "compile_and_publish_release", _failing_release)
 
         with pytest.raises(httpx.HTTPStatusError):
-            service.submit_review(
-                r_ctx,
-                submission_id=sub_id,
-                verdict="APPROVE",
-                body_md="S-0001 accurate.\n- Fidelity: 4.9\n- Fluency: 4.8\n- Terminology: 4.9\n- Register: 4.8\n- Structure: 5.0\n- Completeness: 5.0\n",
+            service.submit_translation(
+                w_ctx,
+                book_slug="pub-release-split",
+                chapter_id="ch01",
+                translation_xml='<segment id="S-0001" type="p"><original>Hello</original><translate>Xin chào</translate></segment>',
             )
+        sub_id = store.list_submissions(book_slug="pub-release-split", chapter_id="ch01")[0]["id"]
         assert tx_depths_during_sync == [0], f"Expected tx_depth=0 during git push, saw {tx_depths_during_sync}"
         assert tx_depths_during_release == [0], f"Expected tx_depth=0 during release upload, saw {tx_depths_during_release}"
         # Git push already succeeded -> DB chapter and submission MUST stay accepted

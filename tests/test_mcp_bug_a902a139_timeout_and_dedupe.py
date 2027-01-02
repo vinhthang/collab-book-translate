@@ -316,11 +316,14 @@ def test_operational_specialist_timeout_preserves_round_and_resets_workstream(tm
         assert p2["submission"]["status"] == "accepted"
         assert p2["submission"]["round_number"] == 1
 
-        # Mixed operational + real translation finding DOES escalate cleanly when at max rounds
+        # Mixed operational + real translation finding counts a round but never escalates (REQ-105);
+        # the exhausted workstream is dropped so the next attempt opens a fresh one.
         rc.mode = "mixed"
         _, tr2, _, _ = _propose_active_book(svc, store, slug="gift-mixed", suffix="-mixed")
         _, pm = svc.submit_translation(tr2, book_slug="gift-mixed", chapter_id="ch02", translation_xml=tr_xml)
-        assert pm["submission"]["status"] == "escalated_to_admin"
+        assert pm["submission"]["status"] == "remediation_required"
+        assert pm["submission"]["round_number"] == 1
+        assert pm["submission"]["workstream_id"] == ""
     finally:
         store.close()
 

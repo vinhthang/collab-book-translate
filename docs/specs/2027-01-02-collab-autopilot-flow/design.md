@@ -26,17 +26,19 @@ Sources: [spec.md](./spec.md), [decisions.md](./decisions.md)
 2. **Autopilot iteration (REQ-104).**
    - `select_chapters` returns `open` chapters of `active` books with no unexpired claim, no `evaluating` submission, no entry in `state.in_flight`, and `now >= next_attempt_at`, ordered by book `created_at`, then `ch01`, then `chapter_num`, up to `max_parallel - len(in_flight)`.
    - For each chapter, the service claims it as handle `autopilot`, then calls `translate_chapter` with a brief that includes the latest `remediation_required` submission's `open_findings`.
+   - An unreviewed import (`pending_review` with no `workstream_id`, written by `import_chapter_translations`) does not block selection. Instead of translating, the autopilot sends that import's own `translation_xml` to review under its original author; `PASS` accepts it and `BLOCK` turns it into `remediation_required`, after which the autopilot translates the chapter itself.
    - It then calls `submit_translation` under an `ADMIN`-tier `AuthContext` with `handle="autopilot"`, in the foreground within the worker thread.
 3. **Outcome (REQ-105, REQ-106).**
    - `PASS` → `_finalize_accepted_chapter`, which unlocks `locked_seed` chapters when `ch01` is accepted and publishes or completes the book when every chapter is accepted.
-   - `BLOCK` → `remediation_required`, the chapter stays `open`, and the failure count resets.
+   - `BLOCK` → `remediation_required`, the chapter stays `open`, and the failure count resets. `round_number` counts every review round of the submission (previous + 1), whatever the review-server workstream reports. When the workstream reports `ESCALATED_TO_HUMAN` (its own round cap), `workstream_id` is cleared so the next attempt opens a fresh workstream; new workstreams use `maxRounds=10`, the review-server maximum.
+   - The resubmission `max_rounds` exhaustion check (`409`) is removed, so an agent can keep revising its own submission.
    - Operational exception → the failure count rises, `next_attempt_at = now + min(1800, 60 × 2^(n-1))`, and no DB status changes.
 4. **Finalize retry (REQ-106).** Each iteration also calls `retry_pending_finalize`, which finds `pending_admin_approval` rows whose last `rounds_history` verdict is `PASS`, then re-runs `_finalize_accepted_chapter`, subject to the same backoff.
 5. **Startup (REQ-106, REQ-107).** `create_app` runs, in order: `migrate_to_autopilot`; requeue orphaned `evaluating` submissions (status set back to `remediation_required`, labelled operational, round unchanged); then `start_autopilot_thread`.
 
 ### Invariants
 
-- INV-1: With autopilot enabled, no book, chapter or submission enters `pending_approval`, `approved_pending_parse`, `pending_review`, `escalated_to_admin`, or `pending_admin_approval` with a non-`PASS` verdict. `flagged_security` is the only hold state.
+- INV-1: With autopilot enabled, no book, chapter or submission enters `pending_approval`, `approved_pending_parse`, `pending_review`, `escalated_to_admin`, or `pending_admin_approval` with a non-`PASS` verdict. `flagged_security` is the only hold state. The one transient exception is an unreviewed import, which the next autopilot iteration sends to review.
 - INV-2: An operational failure never increments `round_number` and never changes a chapter's status.
 - INV-3: At most one autopilot attempt is in flight per chapter, and the autopilot never translates a chapter holding an unexpired agent claim.
 - INV-4: A chapter is `accepted` in the DB only after `sync_accepted_chapter` succeeds (REQ-084).

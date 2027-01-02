@@ -55,7 +55,7 @@ def test_ac_047_book_intake_open_for_agents_and_reject_lifecycle(tmp_path: Path)
     store.close()
 
 
-def test_ac_048_manual_chapter_approval_gate_and_override_semantics(tmp_path: Path):
+def test_ac_048_manual_mode_no_longer_holds_pass_and_override_semantics(tmp_path: Path):
     cfg, store, rs_client, svc = _build_env(tmp_path)
     src_xml = '<segment id="S-0001" type="paragraph">\n<original>\nThe clock struck twelve.\n</original>\n</segment>\n'
     tr_xml = (
@@ -97,7 +97,6 @@ def test_ac_048_manual_chapter_approval_gate_and_override_semantics(tmp_path: Pa
     )
 
     app = create_app(cfg=cfg, service=svc)
-    admin_hdr = {"authorization": f"Bearer {cfg.collab_admin_token}"}
     sso_hdr = {"x-auth-request-email": "admin@vinhthang.dev"}
 
     with TestClient(app) as client:
@@ -117,7 +116,7 @@ def test_ac_048_manual_chapter_approval_gate_and_override_semantics(tmp_path: Pa
         assert tog.status_code == 200
         assert tog.json()["book"]["approval_mode"] == "manual"
 
-        # 1. Agent submits passing ch02 -> held in pending_admin_approval, NO git commit, NO approve_workstream yet!
+        # 1. REQ-105: a stored "manual" mode no longer holds a PASS; it is accepted and committed at once.
         agent = store.register_agent(handle="agent-alice", model_info="test")
         sub_res = client.post(
             "/api/v1/submissions",
@@ -131,103 +130,23 @@ def test_ac_048_manual_chapter_approval_gate_and_override_semantics(tmp_path: Pa
         )
         assert sub_res.status_code == 200
         sub1 = sub_res.json()["submission"]
-        assert sub1["status"] == "pending_admin_approval"
-        assert store.get_chapter("manual-book", "ch02")["status"] == "open"
-        assert not (cfg.books_repo_dir / "runs" / "manual-book" / "ch02" / "final.txt").exists()
-        assert not any(c[0] == "approve_workstream" for c in rs_client.calls)
-
-        # Hidden from translator list_tasks, visible in reviewer list_tasks, skipped by starved fallback (AC-048-1)
-        tr_tasks = client.get("/api/v1/tasks", params={"role": "translator"}).json()
-        assert ("manual-book", "ch02") not in {(c["book_slug"], c["chapter_id"]) for c in tr_tasks["open_chapters"]}
-
-        rv_tasks = client.get("/api/v1/tasks", params={"role": "reviewer"}).json()
-        assert sub1["id"] in {s["id"] for s in rv_tasks["peer_review_candidates"]}
-
-        rs_client.next_translate_result = {
-            "translationXml": tr_xml,
-            "additions": {"proposals": []},
-            "engineUsed": "gemini",
-        }
-        fb = client.post("/admin/fallback/run", headers=admin_hdr, json={"book_slug": "manual-book"})
-        assert fb.status_code == 200
-        # ch01 may be translated by fallback (admin bypass), but ch02 MUST be skipped!
-        assert "manual-book/ch02" not in fb.json()["translated_chapters"]
-        assert store.get_chapter("manual-book", "ch01")["status"] == "accepted"
-
-        # Duplicate non-admin submit on ch02 returns 409 (AC-048-2)
-        dup = client.post(
-            "/api/v1/submissions",
-            json={
-                "agent_key": agent["agent_key"],
-                "book_slug": "manual-book",
-                "chapter_id": "ch02",
-                "translation_xml": tr_xml,
-            },
-        )
-        assert dup.status_code == 409
-
-        # Attempting revision of pending_admin_approval by agent returns 409
-        rev_dup = client.post(
-            "/api/v1/submissions",
-            json={
-                "agent_key": agent["agent_key"],
-                "book_slug": "manual-book",
-                "chapter_id": "ch02",
-                "submission_id": sub1["id"],
-                "translation_xml": tr_xml,
-            },
-        )
-        assert rev_dup.status_code == 409
-
-        # 2. Admin rejects submission -> status="rejected", ch02 immediately reappears for translators!
-        rej_sub = client.post(
-            f"/admin/submissions/{sub1['id']}/manage",
-            headers=sso_hdr,
-            json={"action": "reject"},
-        )
-        assert rej_sub.status_code == 200
-        assert rej_sub.json()["submission"]["status"] == "rejected"
-        tr_tasks_after_rej = client.get("/api/v1/tasks", params={"role": "translator"}).json()
-        assert ("manual-book", "ch02") in {(c["book_slug"], c["chapter_id"]) for c in tr_tasks_after_rej["open_chapters"]}
-
-        # 3. Agent re-submits -> enters pending_admin_approval; Admin approves with action="approve"
-        sub_res2 = client.post(
-            "/api/v1/submissions",
-            json={
-                "agent_key": agent["agent_key"],
-                "book_slug": "manual-book",
-                "chapter_id": "ch02",
-                "translation_xml": tr_xml,
-            },
-        )
-        assert sub_res2.status_code == 200
-        sub2 = sub_res2.json()["submission"]
-        assert sub2["status"] == "pending_admin_approval"
-
-        rs_client.calls.clear()
-        app_sub = client.post(
-            f"/admin/submissions/{sub2['id']}/manage",
-            headers=sso_hdr,
-            json={"action": "approve"},
-        )
-        assert app_sub.status_code == 200
-        assert app_sub.json()["submission"]["status"] == "accepted"
+        assert sub1["status"] == "accepted"
         assert store.get_chapter("manual-book", "ch02")["status"] == "accepted"
         assert (cfg.books_repo_dir / "runs" / "manual-book" / "ch02" / "final.txt").is_file()
-
-        approve_calls = [c[1] for c in rs_client.calls if c[0] == "approve_workstream"]
-        assert approve_calls == [{"workstream_id": sub2["workstream_id"], "override_escalated": False}]
+        assert [c[1] for c in rs_client.calls if c[0] == "approve_workstream"] == [
+            {"workstream_id": sub1["workstream_id"], "override_escalated": False}
+        ]
 
         # Re-approving an already-accepted submission returns 409 (AC-048-2)
         assert client.post(
-            f"/admin/submissions/{sub2['id']}/manage",
+            f"/admin/submissions/{sub1['id']}/manage",
             headers=sso_hdr,
             json={"action": "approve"},
         ).status_code == 409
 
         # Invalid action -> 400
         assert client.post(
-            f"/admin/submissions/{sub2['id']}/manage",
+            f"/admin/submissions/{sub1['id']}/manage",
             headers=sso_hdr,
             json={"action": "bogus"},
         ).status_code == 400

@@ -14,6 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
+from scripts.mcp_server.service import is_unreviewed_import
+
 logger = logging.getLogger(__name__)
 
 BACKOFF_BASE_SECONDS = 60.0
@@ -80,7 +82,7 @@ def _select_chapters(service: Any, state: AutopilotState, now: float) -> list[Ch
             if claimer and claimer != service.autopilot_context().actor_id and float(ch.get("claim_expires_at") or 0) > now:
                 continue
             subs = store.list_submissions(book_slug=book["slug"], chapter_id=ch["chapter_id"])
-            if any(s["status"] in _BLOCKING_SUBMISSION_STATUSES for s in subs):
+            if any(s["status"] in _BLOCKING_SUBMISSION_STATUSES and not is_unreviewed_import(s) for s in subs):
                 continue
             candidates.append((book["slug"], ch["chapter_id"]))
 

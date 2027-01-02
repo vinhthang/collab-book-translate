@@ -61,6 +61,16 @@ MAX_IMPORT_CHAPTERS_BATCH = 50
 ACCEPTANCE_SYNC_FAILED_MARKER = "[Acceptance sync failed:"
 AUTOPILOT_HANDLE = "autopilot"
 AUTOPILOT_ACTOR_ID = "admin:autopilot"
+# review-server caps a workstream's maxRounds at 10; an exhausted workstream is replaced, never escalated (REQ-105).
+REVIEW_SERVER_MAX_ROUNDS = 10
+
+
+def is_unreviewed_import(sub: dict[str, Any]) -> bool:
+    """A trusted import waiting for review: it never ran a review round, so the autopilot reviews it (INV-1)."""
+    if sub.get("status") != "pending_review" or sub.get("workstream_id"):
+        return False
+    hist = list(sub.get("rounds_history") or [])
+    return bool(hist) and hist[-1].get("verdict") == "IMPORTED"
 MAX_BUG_BODY_BYTES = 65_536
 MAX_REVIEW_BODY_CHARS = 2_000
 MIN_LEGAL_VERIFICATION_NOTE_CHARS = 20
@@ -2410,11 +2420,6 @@ class CollabMcpService:
                         f"Submission is in terminal/review state '{existing_sub['status']}'",
                         status_code=409,
                     )
-            if int(existing_sub["round_number"]) >= int(existing_sub["max_rounds"]) and ctx.tier != "ADMIN":
-                raise ServiceError(
-                    f"Submission exhausted max_rounds ({existing_sub['max_rounds']})",
-                    status_code=409,
-                )
         elif ctx.tier != "ADMIN":
             self._assert_seeding_access(ctx, book)
             existing_for_ch = self.store.list_submissions(book_slug=book_slug, chapter_id=chapter_id)
@@ -2561,7 +2566,7 @@ class CollabMcpService:
         if existing_sub is None:
             ws = self.review_client.create_workstream(
                 title=f"Translation Review: {book_slug}/{chapter_id} ({eff_ctx.handle})",
-                max_rounds=self.cfg.max_revise_rounds,
+                max_rounds=REVIEW_SERVER_MAX_ROUNDS,
             )
             ws_id = str(ws["id"])
             raw_rt, rt_sha = mint_revision_token()
@@ -2571,7 +2576,7 @@ class CollabMcpService:
             if not ws_id:
                 ws = self.review_client.create_workstream(
                     title=f"Translation Review: {book_slug}/{chapter_id} ({ctx.handle})",
-                    max_rounds=self.cfg.max_revise_rounds,
+                    max_rounds=REVIEW_SERVER_MAX_ROUNDS,
                 )
                 ws_id = str(ws["id"])
             rt_sha = existing_sub["revision_token_sha256"]
@@ -2593,7 +2598,6 @@ class CollabMcpService:
             f"## Submitted Bilingual Segments (translation.xml)\n```xml\n{translation_xml}\n```\n"
         )
         final_txt = _render_final_txt(translation_xml)
-        app_mode = str(book.get("approval_mode") or "auto")
         prior_history = list(existing_sub.get("rounds_history") or []) if existing_sub else []
 
         def _persist_round_outcome(target_sub_id: str, round_res: dict[str, Any]) -> dict[str, Any]:
@@ -2601,33 +2605,31 @@ class CollabMcpService:
             round_num = int(round_res["roundNumber"])
             open_findings = list(round_res.get("openFindings") or [])
             op_failure_only = verdict != "PASS" and _is_operational_specialist_failure_only(open_findings)
+            prior_round = int(existing_sub["round_number"]) if existing_sub else 0
             persisted_ws_id = ws_id
-            persisted_round_num = round_num
+            # Counted per submission, not per workstream: workstreams are replaced when exhausted (REQ-105).
+            persisted_round_num = prior_round + 1
             persisted_summary = str(round_res.get("judgeSummary") or "")
 
             if verdict == "PASS":
-                hold_admin_seed = bool(hold_for_review) and ctx.tier == "ADMIN"
-                if hold_admin_seed or (app_mode == "manual" and ctx.tier != "ADMIN"):
+                # PASS is accepted whatever the book's approval_mode; only an explicit ADMIN seed hold waits.
+                if bool(hold_for_review) and ctx.tier == "ADMIN":
                     sub_status = "pending_admin_approval"
-                elif app_mode == "peer" and ctx.tier != "ADMIN":
-                    sub_status = "pending_review"
                 else:
                     self.review_client.approve_workstream(workstream_id=ws_id)
                     sub_status = "accepted"
             elif op_failure_only:
                 sub_status = "remediation_required"
-                persisted_round_num = int(existing_sub["round_number"]) if existing_sub else 0
+                persisted_round_num = prior_round
                 persisted_ws_id = ""
                 persisted_summary = (
                     "[Operational specialist timeout/failure — round not counted; retry opens a fresh workstream] "
                     f"{persisted_summary}"
                 )
             else:
-                sub_status = (
-                    "escalated_to_admin"
-                    if round_num >= self.cfg.max_revise_rounds or round_res["stageStatus"] == "ESCALATED_TO_HUMAN"
-                    else "remediation_required"
-                )
+                sub_status = "remediation_required"
+                if round_res["stageStatus"] == "ESCALATED_TO_HUMAN":
+                    persisted_ws_id = ""
 
             updated_history = list(prior_history)
             updated_history.append(
@@ -3934,6 +3936,18 @@ class CollabMcpService:
             key=lambda s: str(s.get("updated_at") or ""),
             reverse=True,
         )
+        pending_import = next((s for s in subs if is_unreviewed_import(s)), None)
+        if pending_import is not None:
+            # Review the import as submitted, keeping its author; ADMIN tier may resume any submission.
+            _, payload = self.submit_translation(
+                ctx,
+                book_slug=book_slug,
+                chapter_id=chapter_id,
+                translation_xml=str(pending_import["translation_xml"]),
+                engine_model=str(pending_import.get("engine_model") or "trusted-import"),
+                submission_id=str(pending_import["id"]),
+            )
+            return dict(payload["submission"])
         prev_own = next(
             (s for s in subs if s["author_handle"] == AUTOPILOT_HANDLE and s["status"] == "remediation_required"),
             None,

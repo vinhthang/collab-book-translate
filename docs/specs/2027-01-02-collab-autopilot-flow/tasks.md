@@ -45,7 +45,7 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
 
 ## Task 3: Automatic acceptance and uncapped revision
 
-- [ ] Complete the work and its applicable checks.
+- [x] Complete the work and its applicable checks.
 - Covers: REQ-105 / AC-105-1, AC-105-2; INV-1, INV-5
 - Files: `scripts/mcp_server/service.py`, `scripts/mcp_server/autopilot.py` (new), `tests/test_autopilot_flow.py` (new)
 - Dependencies: Task 2
@@ -56,10 +56,11 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
     - `BLOCK` ×4 then `PASS` ends `accepted` at round 5;
     - the round-2 brief contains the round-1 findings;
     - 10 `BLOCK` rounds never produce `escalated_to_admin`;
-    - an agent `PASS` is accepted.
-  - Then change `_persist_round_outcome` and the brief builder.
+    - an agent `PASS` is accepted;
+    - an unreviewed import is reviewed by the autopilot rather than blocking its chapter (INV-1).
+  - Then change `_persist_round_outcome`, the workstream round cap, the resubmission exhaustion check, `autopilot._select_chapters`, and `autopilot_translate_chapter`.
   - Update existing tests that assert `escalated_to_admin`, `pending_review`, or manual `pending_admin_approval` after `PASS`.
-- Completion evidence: Not executed.
+- Completion evidence: RED observed 2027-01-02 in `tests/test_autopilot_flow.py`: `test_ac_105_1_accept_any_mode[peer]` gave `'pending_review' == 'accepted'` and `[manual]` gave `'pending_admin_approval' == 'accepted'`; `test_ac_105_1_revise_until_pass` accepted at `round_number=1` instead of 5 (round 3 escalated and a new submission started); `test_ac_105_2_no_escalation_after_ten_blocks` found 3 `escalated_to_admin` rows; `test_ac_105_2_unreviewed_import_is_reviewed_not_stuck` stayed `pending_review`. `test_ac_105_2_agent_pass_is_accepted_like_autopilot` passed before the change (auto mode already accepted an agent PASS). GREEN: `uv run pytest tests/test_autopilot_flow.py` gives `23 passed`; full suite `460 passed` (Run 2).
 
 ## Task 4: Remedy migration
 

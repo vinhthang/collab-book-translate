@@ -452,3 +452,135 @@ def test_ac_103_2_empty_source_is_rejected_without_a_book(tmp_path: Path) -> Non
         assert store.get_book("river-tale") is None
     finally:
         store.close()
+
+
+# ---------------------------------------------------------------------------
+# REQ-105: automatic acceptance and uncapped revision
+# ---------------------------------------------------------------------------
+
+
+def _block(round_number: int, *, stage: str = "REMEDIATION_REQUIRED") -> dict[str, Any]:
+    return {
+        "verdict": "BLOCK",
+        "stageStatus": stage,
+        "roundNumber": round_number,
+        "p0Count": 0,
+        "p1Count": 1,
+        "p2Count": 0,
+        "judgeSummary": f"Round {round_number} blocked.",
+        "openFindings": [
+            {"findingKey": f"TERM::S-0001::r{round_number}", "severity": "P1", "symptom": f"Round {round_number} finding: keep anh for Jim"}
+        ],
+    }
+
+
+def _translated(store: Any, slug: str, chapter_id: str) -> str:
+    src = store.get_chapter(slug, chapter_id)["source_xml"]
+    return src.replace("</original>", f"</original><translate>{_VI_TEXT}</translate>")
+
+
+def _agent_submits_ch02(svc: Any, store: Any, rs: FakeReviewServerClient, *, mode: str) -> dict[str, Any]:
+    _active_book(store, chapters=3, mode=mode)
+    autopilot.run_iteration(svc)
+    assert _statuses(store)["ch01"] == "accepted"
+    ctx = _contributor_ctx(store, handle=f"agent-{mode}")
+    _code, payload = svc.submit_translation(
+        ctx, book_slug="river-book", chapter_id="ch02", translation_xml=_translated(store, "river-book", "ch02")
+    )
+    return payload["submission"]
+
+
+@pytest.mark.parametrize("mode", ["peer", "manual"])
+def test_ac_105_1_accept_any_mode(tmp_path: Path, mode: str) -> None:
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _echo_translate(rs)
+    try:
+        sub = _agent_submits_ch02(svc, store, rs, mode=mode)
+        assert sub["status"] == "accepted"
+        assert _statuses(store)["ch02"] == "accepted"
+        held = [s for s in store.list_submissions(book_slug="river-book") if s["status"] in {"pending_review", "pending_admin_approval"}]
+        assert held == []
+    finally:
+        store.close()
+
+
+def test_ac_105_2_agent_pass_is_accepted_like_autopilot(tmp_path: Path) -> None:
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _echo_translate(rs)
+    try:
+        sub = _agent_submits_ch02(svc, store, rs, mode="auto")
+        assert sub["status"] == "accepted"
+        assert sub["author_handle"] == "agent-auto"
+    finally:
+        store.close()
+
+
+def test_ac_105_1_revise_until_pass(tmp_path: Path) -> None:
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _echo_translate(rs)
+    _active_book(store, chapters=1)
+    rs.next_round_results = [_block(1), _block(2), _block(3, stage="ESCALATED_TO_HUMAN"), _block(1)]
+    try:
+        for _ in range(5):
+            autopilot.run_iteration(svc)
+        assert _statuses(store)["ch01"] == "accepted"
+        subs = store.list_submissions(book_slug="river-book", chapter_id="ch01")
+        accepted = [s for s in subs if s["status"] == "accepted"]
+        assert len(accepted) == 1 and int(accepted[0]["round_number"]) == 5
+        briefs = [c["brief"] for c in _translate_calls(rs)]
+        assert len(briefs) == 5
+        assert "Round 1 finding" in briefs[1]
+        assert "Round 4" not in briefs[1]
+    finally:
+        store.close()
+
+
+def test_ac_105_2_no_escalation_after_ten_blocks(tmp_path: Path) -> None:
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _echo_translate(rs)
+    _active_book(store, chapters=1)
+    # A workstream escalates on its own cap every 3 rounds; the hub must open a fresh one each time.
+    rs.next_round_results = [
+        _block((i % 3) + 1, stage="ESCALATED_TO_HUMAN" if i % 3 == 2 else "REMEDIATION_REQUIRED") for i in range(10)
+    ]
+    try:
+        for _ in range(10):
+            autopilot.run_iteration(svc)
+        assert _statuses(store)["ch01"] == "open"
+        subs = store.list_submissions(book_slug="river-book", chapter_id="ch01")
+        assert [s["status"] for s in subs if s["status"] == "escalated_to_admin"] == []
+        live = [s for s in subs if s["status"] == "remediation_required"]
+        assert len(live) == 1 and int(live[0]["round_number"]) == 10
+        ws_calls = [c[1] for c in rs.calls if c[0] == "create_workstream"]
+        assert len(ws_calls) == 4
+        assert {c["max_rounds"] for c in ws_calls} == {10}
+        autopilot.run_iteration(svc)
+        assert len(_translate_calls(rs)) == 11
+        assert _statuses(store)["ch01"] == "accepted"
+    finally:
+        store.close()
+
+
+def test_ac_105_2_unreviewed_import_is_reviewed_not_stuck(tmp_path: Path) -> None:
+    from scripts.mcp_server.auth import AuthContext
+
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _echo_translate(rs)
+    _active_book(store, chapters=1)
+    admin = AuthContext(tier="ADMIN", actor_id="admin:owner", handle="owner", client_ip_hash="a1")
+    try:
+        out = svc.import_chapter_translations(
+            admin,
+            book_slug="river-book",
+            chapters=[{"chapter_id": "ch01", "translation_xml": _translated(store, "river-book", "ch01")}],
+            auto_approve_boilerplate=False,
+        )
+        imported_id = out["submissions"][0]["id"]
+        assert store.get_submission(imported_id)["status"] == "pending_review"
+        autopilot.run_iteration(svc)
+        assert _translate_calls(rs) == []
+        after = store.get_submission(imported_id)
+        assert after["status"] == "accepted" and after["author_handle"] == "owner"
+        assert _statuses(store)["ch01"] == "accepted"
+    finally:
+        store.close()
