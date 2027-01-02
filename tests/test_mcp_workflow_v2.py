@@ -311,8 +311,9 @@ def test_ac_056_mcp_v4_tools_admin_ui_xss_and_worker_cli(tmp_path: Path, monkeyp
             },
         ).json()["result"]
         assert init["serverInfo"]["version"] == "4.11.0"
-        assert "submit_book_parse" in init["instructions"]
-        assert "get_book_source" in init["instructions"]
+        # REQ-103/REQ-104: agents are told the hub splits, translates and reviews by itself.
+        assert "Autopilot (collab-mcp v0.15.0)" in init["instructions"]
+        assert "approve_book_intake" not in init["instructions"]
 
         tools = client.post("/mcp", headers=mcp_hdr, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}).json()["result"]["tools"]
         tool_names = {t["name"] for t in tools}

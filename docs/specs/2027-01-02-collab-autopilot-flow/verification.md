@@ -164,6 +164,13 @@ Governing specification: [spec.md](./spec.md)
 - Command: `uv run pytest tests/test_autopilot_flow.py -k 108` — exit 0, `8 passed` (`stall_alerts[1801-warning]`, `stall_alerts[14401-critical]`, `stall_alerts_read_only_through_service`, `stall_alerts_rendered_on_admin_overview`, `stall_boundary_at_exactly_1800_seconds`, `recent_progress_on_the_book_keeps_queued_chapters_quiet`, `all_accepted_book_has_no_alert`, `public_scope_omits_private_books_and_handles`).
 - Command: `uv run pytest -q tests/test_*.py` in 4 shards — exit 0 for each, `125 + 82 + 105 + 161 = 473 passed`, 0 failed.
 
+### Run 5 — 2027-01-02
+
+- Scope: Task 6 pre-release (autopilot docs in `README.md`, `skills/collab-translate-book/SKILL.md`, `MCP_SERVER_INSTRUCTIONS`; image tag `v0.15.0` in `.github/workflows/ci-cd.yml` ×4, `Dockerfile`, and three test assertions).
+- Command: `uv run pytest -q tests/test_*.py` in 4 shards — exit 0 for each, `125 + 82 + 105 + 161 = 473 passed`, 0 failed.
+- Command: `node --check` on `admin_ui._ADMIN_JS` (the CI step) — exit 0.
+- Not yet run: CI on the pull request, the `v0.15.0` image publish, and live verification on `arm10` (Task 6 remains open).
+
 ## Real-world observations
 
 No real-world confirmation has been recorded.

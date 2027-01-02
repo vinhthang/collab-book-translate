@@ -1048,7 +1048,7 @@ def test_req_085_admin_retry_seed_passes_boolean_true_and_ci_dockerfile_contract
     assert "pytest" in ci_text
     assert "needs:" in ci_text and "test" in ci_text
     assert "if: github.event_name != 'pull_request'" in ci_text
-    assert "v0.14.0" in ci_text
+    assert "v0.15.0" in ci_text
     assert "VERIFIED_PKG" in ci_text
     assert 'python-version: "3.12"' in ci_text
     assert "libharfbuzz-subset0" in ci_text
