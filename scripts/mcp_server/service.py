@@ -58,7 +58,9 @@ MAX_PROPOSED_CHAPTERS = 200
 MAX_BOOK_PROPOSAL_BYTES = 5_242_880  # 5 MiB cap
 MAX_TRUSTED_BOOK_PROPOSAL_BYTES = 10_485_760  # 10 MiB cap for trusted ADMIN / agent_admin proposals
 MAX_IMPORT_CHAPTERS_BATCH = 50
-EVALUATING_STALE_SECONDS = 480.0
+ACCEPTANCE_SYNC_FAILED_MARKER = "[Acceptance sync failed:"
+AUTOPILOT_HANDLE = "autopilot"
+AUTOPILOT_ACTOR_ID = "admin:autopilot"
 MAX_BUG_BODY_BYTES = 65_536
 MAX_REVIEW_BODY_CHARS = 2_000
 MIN_LEGAL_VERIFICATION_NOTE_CHARS = 20
@@ -860,10 +862,11 @@ class CollabMcpService:
         return updated
 
     def _sweep_stale_evaluating(self) -> int:
-        return self.store.recover_stale_evaluating_submissions(
-            max_age_seconds=EVALUATING_STALE_SECONDS,
-            reason=f"Evaluation timed out (> {int(EVALUATING_STALE_SECONDS)}s); please re-submit.",
-        )
+        """No age-based failure (REQ-106): a live worker may take as long as it needs.
+
+        Orphans (worker lost to a restart) are requeued once in ``__init__`` without counting a round.
+        """
+        return 0
 
     def _assert_seeding_access(self, ctx: AuthContext, book: dict[str, Any]) -> None:
         if str(book.get("status") or "") == "seeding" and not _is_coord(ctx):
@@ -2612,13 +2615,21 @@ class CollabMcpService:
             if sub_status == "accepted":
                 fresh_book = self.store.get_book(book_slug) or book
                 fresh_ch = self.store.get_chapter(book_slug, chapter_id) or ch
-                saved = self._finalize_accepted_chapter(
-                    book=fresh_book,
-                    ch=fresh_ch,
-                    submission=saved,
-                    mark_submission_accepted=True,
-                    final_txt=final_txt,
-                )
+                try:
+                    saved = self._finalize_accepted_chapter(
+                        book=fresh_book,
+                        ch=fresh_ch,
+                        submission=saved,
+                        mark_submission_accepted=True,
+                        final_txt=final_txt,
+                    )
+                except Exception as sync_exc:
+                    # PASS stays pending_admin_approval; the autopilot finalizes it again (REQ-106).
+                    self.store.update_submission(
+                        target_sub_id,
+                        judge_summary=f"{persisted_summary}\n{ACCEPTANCE_SYNC_FAILED_MARKER} {sync_exc}]".strip(),
+                    )
+                    raise
             return saved
 
         next_round_est = int(existing_sub["round_number"]) + 1 if existing_sub else 1
@@ -2675,10 +2686,11 @@ class CollabMcpService:
                     if current is not None and current["status"] != "evaluating":
                         # The round outcome was already persisted (PASS -> pending_admin_approval) and the
                         # failure came from acceptance git sync; keep the foreground status (REQ-041, AC-084-2).
-                        self.store.update_submission(
-                            target_id,
-                            judge_summary=f"{current.get('judge_summary') or ''}\n[Acceptance sync failed: {exc}]".strip(),
-                        )
+                        if ACCEPTANCE_SYNC_FAILED_MARKER not in str(current.get("judge_summary") or ""):
+                            self.store.update_submission(
+                                target_id,
+                                judge_summary=f"{current.get('judge_summary') or ''}\n{ACCEPTANCE_SYNC_FAILED_MARKER} {exc}]".strip(),
+                            )
                         return
                     self.store.update_submission(
                         target_id,
@@ -3848,6 +3860,103 @@ class CollabMcpService:
                     errors.append(f"{slug}/{ch['chapter_id']}: {exc}")
 
         return {"translated_chapters": translated, "errors": errors}
+
+    def autopilot_context(self) -> AuthContext:
+        return AuthContext(
+            tier="ADMIN",
+            actor_id=AUTOPILOT_ACTOR_ID,
+            handle=AUTOPILOT_HANDLE,
+            client_ip_hash="autopilot",
+            agent_role="admin",
+        )
+
+    def autopilot_translate_chapter(self, *, book_slug: str, chapter_id: str) -> dict[str, Any]:
+        """Translate one open chapter via review-server and submit it through the normal review path (REQ-104).
+
+        Continues the latest autopilot submission so review rounds accumulate, and feeds the latest open
+        findings into the translation brief (REQ-105). Raises on operational failure; the caller backs off.
+        """
+        ctx = self.autopilot_context()
+        book = self.store.get_book(book_slug)
+        ch = self.store.get_chapter(book_slug, chapter_id)
+        if book is None or ch is None:
+            raise ServiceError(f"Chapter '{book_slug}/{chapter_id}' not found", status_code=404)
+        subs = sorted(
+            self.store.list_submissions(book_slug=book_slug, chapter_id=chapter_id),
+            key=lambda s: str(s.get("updated_at") or ""),
+            reverse=True,
+        )
+        prev_own = next(
+            (s for s in subs if s["author_handle"] == AUTOPILOT_HANDLE and s["status"] == "remediation_required"),
+            None,
+        )
+        latest_findings = next(
+            (list(s.get("open_findings") or []) for s in subs if s["status"] == "remediation_required" and s.get("open_findings")),
+            [],
+        )
+        brief = f"Autopilot translation for {book['title']} {chapter_id}."
+        if latest_findings:
+            brief += "\nFix these review findings from the previous round:\n" + "\n".join(
+                f"- {json.dumps(f, ensure_ascii=False)}" for f in latest_findings
+            )
+        expires = time.time() + self.cfg.claim_ttl_seconds
+        self.store.claim_chapter(
+            book_slug=book_slug,
+            chapter_id=chapter_id,
+            actor_id=AUTOPILOT_ACTOR_ID,
+            claim_token_sha256=sha256_hex(f"autopilot:{book_slug}:{chapter_id}"),
+            expires_at=expires,
+        )
+        try:
+            tr_out = self.review_client.translate_chapter(
+                book_slug=book_slug,
+                chapter_id=chapter_id,
+                source_lang=book["source_lang"],
+                source_xml=ch["source_xml"],
+                book_record=book["book_record"],
+                brief=brief,
+            )
+            _, payload = self.submit_translation(
+                ctx,
+                book_slug=book_slug,
+                chapter_id=chapter_id,
+                translation_xml=str(tr_out["translationXml"]),
+                engine_model=f"autopilot:{tr_out.get('engineUsed', 'gemini')}",
+                additions=tr_out.get("additions") or {"proposals": []},
+                submission_id=str(prev_own["id"]) if prev_own else None,
+            )
+            return dict(payload["submission"])
+        finally:
+            fresh = self.store.get_chapter(book_slug, chapter_id)
+            if fresh is not None and fresh["status"] == "open" and fresh["claimed_by"] == AUTOPILOT_ACTOR_ID:
+                self.store.claim_chapter(
+                    book_slug=book_slug,
+                    chapter_id=chapter_id,
+                    actor_id=AUTOPILOT_ACTOR_ID,
+                    claim_token_sha256="",
+                    expires_at=0.0,
+                )
+
+    def pending_finalize_submissions(self) -> list[dict[str, Any]]:
+        """PASS submissions whose acceptance git sync failed and still await finalization (REQ-106)."""
+        out: list[dict[str, Any]] = []
+        for s in self.store.list_submissions(status="pending_admin_approval"):
+            if ACCEPTANCE_SYNC_FAILED_MARKER not in str(s.get("judge_summary") or ""):
+                continue
+            ch = self.store.get_chapter(s["book_slug"], s["chapter_id"])
+            if ch is not None and ch["status"] == "open":
+                out.append(s)
+        return out
+
+    def finalize_pending_submission(self, submission_id: str) -> dict[str, Any]:
+        sub = self.store.get_submission(submission_id)
+        if sub is None:
+            raise ServiceError(f"Submission '{submission_id}' not found", status_code=404)
+        book = self.store.get_book(sub["book_slug"])
+        ch = self.store.get_chapter(sub["book_slug"], sub["chapter_id"])
+        if book is None or ch is None:
+            raise ServiceError(f"Chapter '{sub['book_slug']}/{sub['chapter_id']}' not found", status_code=404)
+        return self._finalize_accepted_chapter(book=book, ch=ch, submission=sub, mark_submission_accepted=True)
 
     def list_admin_submissions(
         self,

@@ -38,6 +38,7 @@ from scripts.mcp_server.auth import (
     RateLimitError,
     resolve_auth,
 )
+from scripts.mcp_server import autopilot
 from scripts.mcp_server.config import McpServerConfig, load_mcp_server_config
 from scripts.mcp_server.db import CollabStore
 from scripts.mcp_server.git_sync import PUBLIC_CORPUS_LICENSES, CollabBooksGitSync, is_public_corpus_book
@@ -2826,6 +2827,8 @@ def create_app(
     for route in sse_sub.routes:
         if getattr(route, "path", "") in {"/sse", "/messages"}:
             starlette_app.routes.insert(0, route)
+
+    autopilot.start_autopilot_thread(eff_service)
 
     return RequestContextMiddleware(
         starlette_app,

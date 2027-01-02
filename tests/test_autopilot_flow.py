@@ -1,0 +1,349 @@
+"""Autopilot flow: submit -> chunk -> translate -> review -> done (REQ-103..REQ-108)."""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from scripts.mcp_server import autopilot
+from scripts.mcp_server.service import CollabMcpService
+from tests.test_mcp_service_and_app import FakeReviewServerClient, _build_env
+
+_VI_TEXT = "Xin chào các bạn, hôm nay trời rất đẹp và chúng ta cùng nhau đọc sách."
+
+
+def _segment(n: int) -> str:
+    return f'<segment id="S-0001" type="p"><original>Quiet river water number {n}.</original></segment>'
+
+
+def _echo_translate(rs: FakeReviewServerClient, *, delay: float = 0.0, failures: list[Exception] | None = None):
+    """Replace translate_chapter with one that translates whatever source it is given."""
+    pending = list(failures or [])
+
+    def _translate(**kwargs: Any) -> dict[str, Any]:
+        rs.calls.append(("translate_chapter", dict(kwargs)))
+        if delay:
+            time.sleep(delay)
+        if pending:
+            raise pending.pop(0)
+        xml = re.sub(r"</original>", f"</original><translate>{_VI_TEXT}</translate>", kwargs["source_xml"])
+        return {"translationXml": xml, "engineUsed": "gemini", "additions": {"proposals": []}}
+
+    rs.translate_chapter = _translate  # type: ignore[method-assign]
+
+
+def _translate_calls(rs: FakeReviewServerClient) -> list[dict[str, Any]]:
+    return [c[1] for c in rs.calls if c[0] == "translate_chapter"]
+
+
+def _active_book(store: Any, *, slug: str = "river-book", chapters: int = 3, license_id: str = "CC0-1.0", mode: str = "auto") -> None:
+    store.upsert_book(
+        slug=slug,
+        title="River Book",
+        author="Author",
+        source_lang="en",
+        target_lang="vi",
+        genre="fiction",
+        license_id=license_id,
+        license_url="https://creativecommons.org/publicdomain/zero/1.0/",
+        status="active",
+        glossary_sha="",
+        book_record={"characters": {}, "terms": {}, "pronoun_pairs": []},
+        manifest={"chapters": [{"chapter_id": f"ch{i:02d}", "title": f"Ch {i}"} for i in range(1, chapters + 1)]},
+        proposed_by="someone",
+        approval_mode=mode,
+    )
+    for i in range(1, chapters + 1):
+        store.upsert_chapter(
+            book_slug=slug,
+            chapter_id=f"ch{i:02d}",
+            chapter_num=i,
+            title=f"Ch {i}",
+            source_xml=_segment(i),
+            status="open" if i == 1 else "locked_seed",
+        )
+
+
+def _statuses(store: Any, slug: str = "river-book") -> dict[str, str]:
+    return {c["chapter_id"]: c["status"] for c in store.list_chapters(slug)}
+
+
+# ---------------------------------------------------------------------------
+# REQ-104: autopilot driver
+# ---------------------------------------------------------------------------
+
+
+def test_ac_104_1_iterations_alone_drive_a_book_to_published(tmp_path: Path) -> None:
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _echo_translate(rs)
+    _active_book(store)
+    try:
+        autopilot.run_iteration(svc)
+        assert _statuses(store) == {"ch01": "accepted", "ch02": "open", "ch03": "open"}
+        autopilot.run_iteration(svc)
+        autopilot.run_iteration(svc)
+        assert _statuses(store) == {"ch01": "accepted", "ch02": "accepted", "ch03": "accepted"}
+        assert store.get_book("river-book")["status"] == "published"
+        assert [c["chapter_id"] for c in _translate_calls(rs)] == ["ch01", "ch02", "ch03"]
+    finally:
+        store.close()
+
+
+def test_ac_104_1_private_book_is_completed_not_published(tmp_path: Path) -> None:
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _echo_translate(rs)
+    _active_book(store, chapters=1, license_id="owner-permission")
+    try:
+        autopilot.run_iteration(svc)
+        assert store.get_book("river-book")["status"] == "completed"
+    finally:
+        store.close()
+
+
+def test_ac_104_2_skip_claimed_and_evaluating_chapters(tmp_path: Path) -> None:
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _echo_translate(rs)
+    _active_book(store, slug="claimed-book", chapters=1)
+    _active_book(store, slug="eval-book", chapters=1)
+    try:
+        store.claim_chapter(
+            book_slug="claimed-book",
+            chapter_id="ch01",
+            actor_id="agent:human-translator",
+            claim_token_sha256="x" * 64,
+            expires_at=time.time() + 3600,
+        )
+        store.create_submission(
+            book_slug="eval-book",
+            chapter_id="ch01",
+            author_actor_id="agent:other",
+            author_handle="other",
+            engine_model="gpt",
+            status="evaluating",
+            round_number=1,
+            max_rounds=3,
+            workstream_id="ws-live",
+            revision_token_sha256="y" * 64,
+            translation_xml=_segment(1),
+            final_txt="",
+            additions={"proposals": []},
+            open_findings=[],
+            security_flags=[],
+            judge_summary="Running",
+            rounds_history=[],
+        )
+        autopilot.run_iteration(svc)
+        assert _translate_calls(rs) == []
+    finally:
+        store.close()
+
+
+def test_ac_104_2_concurrent_loops_submit_once_per_chapter(tmp_path: Path) -> None:
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _echo_translate(rs, delay=0.3)
+    _active_book(store, chapters=1)
+    try:
+        threads = [threading.Thread(target=autopilot.run_iteration, args=(svc,)) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+        assert len(_translate_calls(rs)) == 1
+        assert len(store.list_submissions(book_slug="river-book", chapter_id="ch01")) == 1
+    finally:
+        store.close()
+
+
+def test_ac_104_2_disabled_flag_starts_no_loop(tmp_path: Path) -> None:
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _echo_translate(rs)
+    _active_book(store, chapters=1)
+    try:
+        assert svc.cfg.autopilot_enabled is False
+        assert autopilot.start_autopilot_thread(svc) is None
+        time.sleep(0.2)
+        assert _translate_calls(rs) == []
+    finally:
+        store.close()
+
+
+def test_ac_104_2_enabled_loop_runs_in_background(tmp_path: Path) -> None:
+    import dataclasses
+
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    svc.cfg = dataclasses.replace(svc.cfg, autopilot_enabled=True, autopilot_interval_seconds=5)
+    _echo_translate(rs)
+    _active_book(store, chapters=1)
+    try:
+        stop = threading.Event()
+        thread = autopilot.start_autopilot_thread(svc, stop_event=stop)
+        assert thread is not None
+        deadline = time.monotonic() + 10
+        while _statuses(store)["ch01"] != "accepted" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        stop.set()
+        thread.join(timeout=10)
+        assert _statuses(store)["ch01"] == "accepted"
+    finally:
+        store.close()
+
+
+# ---------------------------------------------------------------------------
+# REQ-106: no countdown failures
+# ---------------------------------------------------------------------------
+
+
+def test_ac_106_1_timeouts_back_off_and_never_count_a_round(tmp_path: Path) -> None:
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _echo_translate(rs, failures=[httpx.ReadTimeout("slow"), httpx.ReadTimeout("slow")])
+    _active_book(store, chapters=1)
+    t0 = 1_000_000.0
+    try:
+        autopilot.run_iteration(svc, now=t0)
+        assert autopilot.next_attempt_at(svc, "river-book", "ch01") == t0 + 60
+        autopilot.run_iteration(svc, now=t0 + 30)
+        assert len(_translate_calls(rs)) == 1
+        autopilot.run_iteration(svc, now=t0 + 60)
+        assert autopilot.next_attempt_at(svc, "river-book", "ch01") == t0 + 60 + 120
+        autopilot.run_iteration(svc, now=t0 + 180)
+        assert _statuses(store)["ch01"] == "accepted"
+        subs = store.list_submissions(book_slug="river-book", chapter_id="ch01")
+        accepted = [s for s in subs if s["status"] == "accepted"]
+        assert len(accepted) == 1 and int(accepted[0]["round_number"]) == 1
+    finally:
+        store.close()
+
+
+def test_ac_106_1_pass_with_failed_git_sync_is_finalized_by_next_iteration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _echo_translate(rs)
+    _active_book(store, chapters=1)
+    real_sync = svc.git_sync.sync_accepted_chapter
+    calls = {"n": 0}
+
+    def _flaky_sync(**kwargs: Any) -> str:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("git push rejected")
+        return real_sync(**kwargs)
+
+    monkeypatch.setattr(svc.git_sync, "sync_accepted_chapter", _flaky_sync)
+    t0 = 2_000_000.0
+    try:
+        autopilot.run_iteration(svc, now=t0)
+        assert _statuses(store)["ch01"] == "open"
+        sub = store.list_submissions(book_slug="river-book", chapter_id="ch01")[0]
+        assert sub["status"] == "pending_admin_approval"
+        autopilot.run_iteration(svc, now=t0 + 60)
+        assert _statuses(store)["ch01"] == "accepted"
+        assert store.get_submission(sub["id"])["status"] == "accepted"
+        assert len(_translate_calls(rs)) == 1
+    finally:
+        store.close()
+
+
+def test_ac_106_1_live_evaluating_is_never_timed_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _active_book(store, chapters=1)
+    try:
+        sub = store.create_submission(
+            book_slug="river-book",
+            chapter_id="ch01",
+            author_actor_id="agent:slow",
+            author_handle="slow",
+            engine_model="gpt",
+            status="evaluating",
+            round_number=1,
+            max_rounds=3,
+            workstream_id="ws-slow",
+            revision_token_sha256="z" * 64,
+            translation_xml=_segment(1),
+            final_txt="",
+            additions={"proposals": []},
+            open_findings=[],
+            security_flags=[],
+            judge_summary="Running",
+            rounds_history=[],
+        )
+        real_time = time.time
+        monkeypatch.setattr("scripts.mcp_server.db.time.time", lambda: real_time() + 3600)
+        svc._sweep_stale_evaluating()
+        assert store.get_submission(sub["id"])["status"] == "evaluating"
+    finally:
+        store.close()
+
+
+def test_ac_106_2_backoff_is_capped_at_1800_seconds() -> None:
+    assert [autopilot.backoff_seconds(n) for n in range(1, 9)] == [60, 120, 240, 480, 960, 1800, 1800, 1800]
+
+
+def test_ac_106_2_orphaned_evaluating_is_requeued_without_counting_a_round(tmp_path: Path) -> None:
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _echo_translate(rs)
+    _active_book(store, chapters=1)
+    try:
+        orphan = store.create_submission(
+            book_slug="river-book",
+            chapter_id="ch01",
+            author_actor_id="admin:autopilot",
+            author_handle="autopilot",
+            engine_model="autopilot:gemini",
+            status="evaluating",
+            round_number=2,
+            max_rounds=10,
+            workstream_id="ws-dead",
+            revision_token_sha256="o" * 64,
+            translation_xml=_segment(1),
+            final_txt="",
+            additions={"proposals": []},
+            open_findings=[],
+            security_flags=[],
+            judge_summary="Running",
+            rounds_history=[],
+        )
+        restarted = CollabMcpService(cfg=svc.cfg, store=store, review_client=rs, git_sync=svc.git_sync)
+        after = store.get_submission(orphan["id"])
+        assert after["status"] == "remediation_required"
+        assert int(after["round_number"]) == 2
+        autopilot.run_iteration(restarted)
+        assert len(_translate_calls(rs)) == 1
+    finally:
+        store.close()
+
+
+def test_ac_106_2_block_verdict_counts_a_round_and_retries_without_backoff(tmp_path: Path) -> None:
+    _cfg, store, rs, svc = _build_env(tmp_path)
+    _echo_translate(rs)
+    _active_book(store, chapters=1)
+    rs.next_round_results = [
+        {
+            "verdict": "BLOCK",
+            "stageStatus": "REMEDIATION_REQUIRED",
+            "roundNumber": 1,
+            "p0Count": 0,
+            "p1Count": 1,
+            "p2Count": 0,
+            "judgeSummary": "Pronoun drift in S-0001.",
+            "openFindings": [{"findingKey": "TERM::S-0001::pronoun", "severity": "P1", "category": "TERMINOLOGY", "summary": "Use 'anh' not 'ông' for Jim"}],
+        }
+    ]
+    t0 = 3_000_000.0
+    try:
+        autopilot.run_iteration(svc, now=t0)
+        sub = store.list_submissions(book_slug="river-book", chapter_id="ch01")[0]
+        assert sub["status"] == "remediation_required"
+        assert int(sub["round_number"]) == 1
+        assert _statuses(store)["ch01"] == "open"
+        autopilot.run_iteration(svc, now=t0)
+        assert len(_translate_calls(rs)) == 2
+        assert _statuses(store)["ch01"] == "accepted"
+    finally:
+        store.close()

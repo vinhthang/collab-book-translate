@@ -422,11 +422,18 @@ def test_ac_058_2_and_3_stale_evaluating_recovery_and_distinct_409_wording(tmp_p
     assert "actively evaluating" in str(exc_eval.value)
     assert eval_sub["id"] in str(exc_eval.value)
 
-    # 2. Stale (>480s) evaluating row recovers automatically on lazy sweep (list_tasks / query_submissions)
+    # 2. REQ-106: a slow evaluation is never timed out by age; only a restart (orphaned worker) requeues it.
     stale_iso = (datetime.now(timezone.utc) - timedelta(seconds=600)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     store._exec("UPDATE submissions SET updated_at = ? WHERE id = ?", (stale_iso, eval_sub["id"]))
     fetched = svc.get_submission_status(ctx1, submission_id=eval_sub["id"], include_context=False)
-    assert fetched["submission"]["status"] == "remediation_required"
+    assert fetched["submission"]["status"] == "evaluating"
+    svc = CollabMcpService(
+        cfg=cfg,
+        store=store,
+        review_client=rs_client,
+        git_sync=CollabBooksGitSync(cfg, publish_github_release=False),
+    )
+    assert store.get_submission(eval_sub["id"])["status"] == "remediation_required"
 
     # Now agent-two can submit; approval_mode=peer yields pending_review -> distinct 409 message for third agent
     a3 = store.register_agent(handle="agent-three", display_name="Three", model_info="gemini")

@@ -6,7 +6,7 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
 
 ## Task 1: Autopilot driver and no-countdown retries
 
-- [ ] Complete the work and its applicable checks.
+- [x] Complete the work and its applicable checks.
 - Covers: REQ-104 / AC-104-1, AC-104-2; REQ-106 / AC-106-1, AC-106-2; INV-2, INV-3, INV-4
 - Files: `scripts/mcp_server/autopilot.py` (new), `scripts/mcp_server/config.py`, `scripts/mcp_server/service.py`, `scripts/mcp_server/app.py`, `tests/test_autopilot_flow.py` (new)
 - Dependencies: None
@@ -23,7 +23,7 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
     - orphan requeue after restart;
     - backoff cap `1800 s`.
   - Then add the config fields, `autopilot.py`, `autopilot_translate_chapter`, `retry_pending_finalize`, the orphan-only `_sweep_stale_evaluating`, and lifespan startup.
-- Completion evidence: Not executed.
+- Completion evidence: RED observed 2027-01-02: 12 new tests in `tests/test_autopilot_flow.py` failed (10 on the `NotImplementedError` skeleton; `test_ac_106_1_live_evaluating_is_never_timed_out` failed with `'remediation_required' == 'evaluating'` from the 480 s sweep). GREEN: `uv run pytest tests/test_autopilot_flow.py` gives `12 passed`. Legacy tests updated for REQ-106: `test_ac_096_3_server_literal_conformance` (the retired `"Evaluation timed out ("` literal must now be absent) and `test_ac_058_2_and_3_stale_evaluating_recovery_and_distinct_409_wording` (a slow `evaluating` row persists; only a restart requeues it). Full-suite run: see the verification run recorded at package completion.
 
 ## Task 2: Automatic intake and chunking
 

@@ -522,9 +522,13 @@ def test_ac_096_3_server_literal_conformance():
         methods["_sweep_stale_evaluating"]
     )
     assert len(wake_mod.OPERATIONAL_PREFIXES) == 4
+    # REQ-106 retired the age-based "Evaluation timed out (" sweep; the dispatcher keeps the prefix only to
+    # recognise legacy rows, so the server must no longer emit it.
+    retired = "Evaluation timed out ("
     for prefix in wake_mod.OPERATIONAL_PREFIXES:
-        assert any(s.startswith(prefix) or prefix in s for s in submit_and_sweep_strings), (
-            f"Operational prefix {prefix!r} not found in CollabMcpService AST literals"
+        found = any(s.startswith(prefix) or prefix in s for s in submit_and_sweep_strings)
+        assert found is (prefix != retired), (
+            f"Operational prefix {prefix!r} presence mismatch in CollabMcpService AST literals"
         )
 
 
