@@ -1,4 +1,4 @@
-# Verification: Collab Books MCP Telegram Intake Support (`submitter_ref` & Persisted `rejection_reason`)
+# Verification: Collab Books MCP Telegram Intake Support (`submitter_ref`, Persisted `rejection_reason`, & Proposer Export)
 
 Governing specification: [spec.md](./spec.md)
 
@@ -26,6 +26,18 @@ Governing specification: [spec.md](./spec.md)
 
 - Method: Pytest `tests/test_mcp_telegram_intake_support.py` rejecting with `reason=""` / `"   "`, reading as `ANONYMOUS` and non-proposer agent, reading a non-rejected book, approving a previously rejected book and reading it as `ADMIN` and proposer, and attempting to reject `active`, `published`, and `completed` books.
 - Expected outcome: Blank reason stores `''`; `ANONYMOUS`/other agents receive no `rejection_reason` key; non-rejected books omit `rejection_reason`; a re-approved book has `books.rejection_reason == ''`; `active`/`published`/`completed` still return HTTP `409`.
+- Execution: Not run.
+
+### AC-109-1 (REQ-109)
+
+- Method: Pytest `tests/test_mcp_telegram_intake_support.py` calling `GET /api/v1/books/{slug}/export?format=epub|pdf|docx` as the proposer `AGENT_KEY` and as `ADMIN` against a `completed` `owner-permission` book.
+- Expected outcome: Each format returns HTTP `200`, matching `Content-Type`, `{slug}_vietnamese.{fmt}` `Content-Disposition` filename, non-empty deliverable bytes, and zero Git commits or pushes to `vinhthang/collab-books`.
+- Execution: Not run.
+
+### AC-109-2 (REQ-109)
+
+- Method: Parametrized pytest `tests/test_mcp_telegram_intake_support.py` calling `GET /api/v1/books/{slug}/export` as `ANONYMOUS` and non-proposer `AGENT_KEY`, with `format=mobi`, missing slug, `rejected` slug, and book with an unaccepted chapter; plus calling `GET /api/v1/admin/books/{slug}/export` as the proposer `AGENT_KEY`.
+- Expected outcome: `ANONYMOUS` and non-proposer return `403`; invalid `format` returns `400`; missing/`rejected` returns `404`; unaccepted chapter returns `409`; `/api/v1/admin/books/{slug}/export` returns `403` for the proposer.
 - Execution: Not run.
 
 ## Execution evidence

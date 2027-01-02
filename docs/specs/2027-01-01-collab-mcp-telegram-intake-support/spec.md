@@ -1,4 +1,4 @@
-# Collab Books MCP Telegram Intake Support (`submitter_ref` & Persisted `rejection_reason`)
+# Collab Books MCP Telegram Intake Support (`submitter_ref`, Persisted `rejection_reason`, & Proposer Export)
 
 - Feature ID: 2027-01-01-collab-mcp-telegram-intake-support
 - Type: enhancement
@@ -19,7 +19,7 @@ Attributable intent (`2027-01-01`):
 
 ## Repository grounding
 
-Grounded on local branch `sync/arm10` (`origin/main` `46a541b` + merged `arm10/main` `8044417` + local WIP commit `ce1deac`; not yet pushed to `origin`):
+Grounded on `origin/main` `31bec41` (`collab-mcp:v0.14.0` live on `arm10`) and `docs/autopilot-flow-spec` `41c9c68` (`2027-01-02-collab-autopilot-flow`, `Status: Planning`, not yet implemented):
 
 - `scripts/mcp_server/db.py`:
   - `CREATE TABLE IF NOT EXISTS books` (lines `43-70`) includes `legal_verified_by`, `legal_verified_at`, `legal_verification_note` (`TEXT NOT NULL DEFAULT ''`, line `68`) added via idempotent startup migrations (`ALTER TABLE books ADD COLUMN IF NOT EXISTS ...` for Postgres at line `371`, SQLite loop at line `412`). No `submitter_ref` or `rejection_reason` column exists.
@@ -27,18 +27,20 @@ Grounded on local branch `sync/arm10` (`origin/main` `46a541b` + merged `arm10/m
 - `scripts/mcp_server/service.py`:
   - `_normalize_brief` (lines `242-271`) whitelists six brief fields and runs `detect_prompt_injection`.
   - `submit_book_proposal` (line `1665`), `list_books` (line `961`), `get_book` (line `1031`), `reject_book_proposal` (lines `3592-3636`; returns `out["rejection_reason"] = reason.strip()` at line `3635` without storing it).
+  - `export_book_deliverable` (lines `4009-4051`) compiles and returns `(out_path, mime, "{slug}_vietnamese.{fmt}")` via `CollabBooksGitSync.compile_private_export`, currently restricted by `assert_admin(ctx)`.
 - `scripts/mcp_server/app.py`:
-  - `MAX_HTTP_BODY_BYTES = 10 * 1024 * 1024` (line `72`); MCP `submit_book_proposal` (line `1247`) and REST `api_propose_book` (`POST /api/v1/books/propose`, line `1957`).
+  - `MAX_HTTP_BODY_BYTES = 10 * 1024 * 1024` (line `72`); MCP `submit_book_proposal` (line `1247`), REST `api_propose_book` (`POST /api/v1/books/propose`, line `1957`), and `api_admin_export_book` (`GET /api/v1/admin/books/{slug}/export`, lines `2513-2526`).
 - `scripts/mcp_server/admin_ui.py`:
   - `_render_admin_proposal_card` (line `1264`) and `_render_admin_book_card` (line `1597`) render intake and `#books` cards using `_render_legal_verification_html` (line `1252`).
-- Existing `collab-mcp` package version is `4.11.0` (image `ghcr.io/vinhthang/collab-mcp:v0.12.0`).
+- Live deployed `collab-mcp` image on `arm10` is `ghcr.io/vinhthang/collab-mcp:v0.14.0` (PR #36).
+- Note on `2027-01-02-collab-autopilot-flow` (`REQ-103`): when autopilot inline intake lands, `submit_book_proposal` transitions non-flagged proposals straight to `status="active"` with `approval_mode="auto"`, while `ADMIN` retains reject override (`REQ-101` and `REQ-102` remain compatible).
 
 ## Non-goals
 
 - Adding a `release_assets` API field (owner explicitly rejected option **C**; downstream bot derives `{slug}_vietnamese.{epub,pdf,docx}` URLs from `release_tag`).
 - Any Telegram bot code or changes to `vinhthang/collab-telegram-bot` inside this package.
 - Any behavior change when `submitter_ref` is absent or `reason` is empty.
-- Executing implementation code, migrations, or the `v4.12.0` / `v0.14.0` version bump in this spec-only task.
+- Executing implementation code, migrations, or the `v4.12.0` / `>= v0.15.0` version bump in this spec-only task.
 
 ## Requirements
 
@@ -60,13 +62,21 @@ Grounded on local branch `sync/arm10` (`origin/main` `46a541b` + merged `arm10/m
 - AC-102-1 — Success: Rejecting a `pending_approval` book with `reason="Missing license link"` persists `books.rejection_reason`, returns it in the reject response, and subsequent `get_book` / `GET /api/v1/books/{slug}` calls by `ADMIN` or the proposer handle include `rejection_reason="Missing license link"`. Values longer than `2000` characters are truncated to `2000` characters after trimming whitespace.
 - AC-102-2 — Boundary/failure: IF `reason` is omitted or whitespace-only, THEN `books.rejection_reason` SHALL store `''`; `ANONYMOUS` callers and non-proposer `AGENT_KEY` callers SHALL NOT receive a `rejection_reason` key in `get_book`; non-rejected books SHALL omit `rejection_reason` (or return `''` to `ADMIN` only if empty); existing `409` guards against rejecting `active`, `published`, or `completed` books remain unchanged; approving a previously rejected book resets `books.rejection_reason` to `''`, so a later `get_book` by `ADMIN` or the proposer returns no stale reason.
 
+### REQ-109: Proposer-Scoped Export Endpoint for Completed Books
+
+- Source intent: Owner Q3 selection (`2027-01-02`) allowing Telegram submitters to download private `completed` (`owner-permission`) EPUB/PDF/DOCX deliverables directly inside `/mybooks` without granting the bot `ADMIN` rights.
+- Statement: `scripts/mcp_server/app.py` SHALL expose `GET /api/v1/books/{slug}/export?format=epub|pdf|docx` backed by `CollabMcpService.export_book_deliverable`, permitting `ctx.tier == "ADMIN"` OR (`ctx.tier == "AGENT_KEY"` AND `ctx.handle == book["proposed_by"]`), and returning `FileResponse` (`{slug}_vietnamese.{fmt}`) for any non-rejected book whose chapters are all `accepted` (including private `owner-permission` `completed` books). `GET /api/v1/admin/books/{slug}/export` and `/admin/api/books/{slug}/export` SHALL remain strictly `ADMIN`-only.
+- AC-109-1 — Success: Proposer `AGENT_KEY` (`ctx.handle == book["proposed_by"]`) or `ADMIN` requesting `format=epub`, `pdf`, or `docx` on a `completed` `owner-permission` book receives HTTP `200`, matching `Content-Type`, `{slug}_vietnamese.{fmt}` filename, and non-empty deliverable bytes, with zero Git commits or pushes to `vinhthang/collab-books`.
+- AC-109-2 — Boundary/failure: `ANONYMOUS` callers and non-proposer `AGENT_KEY` callers receive HTTP `403`; invalid `format` returns `400`; missing or `rejected` slug returns `404`; any unaccepted chapter returns `409`; `/api/v1/admin/books/{slug}/export` continues returning `403` for non-`ADMIN` callers including the proposer.
+
 ## Assumptions and owner-deferred questions
 
 - **Reversible assumption**: When `submitter_ref` triggers `detect_prompt_injection`, the proposal follows the existing `flagged_security` path rather than rejecting with `400`, matching how `title`/`author`/`brief` behave today.
-- **Planned release target**: `v4.12.0` (`collab-mcp:v0.14.0`; `v0.13.0` was used on 2027-01-02 for an unrelated sync release), updated only when implementation is authorized.
+- **Planned release target**: `v4.12.0` (`collab-mcp:v0.15.0` or later; `v0.14.0` shipped in PR #36 on 2027-01-02), updated only when implementation is authorized.
 - No `[PROVISIONAL]` requirements or owner-deferred questions remain.
 
 ## Approvals and lifecycle history
 
 - 2027-01-01 (`Planning`): Owner requested reviewing `collab-mcp` API changes after pulling/syncing the repo and selected options **A** (`submitter_ref`) and **B** (`rejection_reason`) as a **spec-only** delta package (`docs/telegram-intake-support-spec` branched from `sync/arm10` `ce1deac`).
 - 2027-01-02 (`Planning`): In-place amendment from the 2027-01-01 review, under the owner's request to fix review findings (package never tested). `REQ-101`/`AC-101-2`: `reject_book_proposal` returns the raw book row (`service.py` `reject_book_proposal`), so once `submitter_ref` is a column a non-proposer `agent_admin` would receive it; the scoping now covers that response. `REQ-102`/`AC-102-2`: `approve_book_proposal` accepts `rejected` books (it guards only `published`/`completed`), so a stale `rejection_reason` would survive re-approval; approval now resets it. Planned image tag moved to `v0.14.0`. Implementation remains unauthorized.
+- 2027-01-02 (`Planning`): Added `REQ-109` (proposer-scoped `GET /api/v1/books/{slug}/export`) per owner Q3 selection during Telegram bot spec alignment with `2027-01-02-collab-autopilot-flow` (`41c9c68`); grounded against `origin/main` `31bec41` (`v0.14.0` live on `arm10`); planned image target moved to `>= v0.15.0`. Spec-only; implementation remains unauthorized.
