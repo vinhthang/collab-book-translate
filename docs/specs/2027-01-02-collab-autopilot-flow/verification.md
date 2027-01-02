@@ -171,6 +171,13 @@ Governing specification: [spec.md](./spec.md)
 - Command: `node --check` on `admin_ui._ADMIN_JS` (the CI step) — exit 0.
 - Not yet run: CI on the pull request, the `v0.15.0` image publish, and live verification on `arm10` (Task 6 remains open).
 
+### Run 6 — 2027-01-02
+
+- Scope: defect found in the live `v0.15.0` rollout (AC-107-1 "each change is logged"). The migration ran (`little-red-riding-hood` went from `peer` to `auto`, and the autopilot logged `accepted: ['little-red-riding-hood/ch01']`), but no `autopilot migration:` lines appeared. Cause: `main()` called `create_app`, which runs the migration, before `uvicorn.run` installed logging, so INFO records were dropped.
+- RED: `test_ac_107_1_main_configures_logging_before_startup_migration` failed with `{'info_enabled': False, 'has_handler': False}`.
+- Fix: `scripts/mcp_server/app.py::main` calls `logging.basicConfig(level=INFO)` before `create_app`.
+- Command: `uv run pytest -q tests/test_*.py` in 4 shards — exit 0 for each, `125 + 83 + 105 + 161 = 474 passed`, 0 failed.
+
 ## Real-world observations
 
 No real-world confirmation has been recorded.
