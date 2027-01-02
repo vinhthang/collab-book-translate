@@ -158,6 +158,12 @@ Governing specification: [spec.md](./spec.md)
 - Command: `uv run pytest tests/test_autopilot_flow.py -k 107` — exit 0, `5 passed` (`migrate_mixed_store`, `migrate_idempotent`, `migrate_exclusions`, `migrate_disabled[False]`, `migrate_disabled[True]`).
 - Command: `uv run pytest -q tests/test_*.py` in 4 shards — exit 0 for each, `125 + 74 + 105 + 161 = 465 passed`, 0 failed.
 
+### Run 4 — 2027-01-02
+
+- Scope: Task 5 (REQ-108 stall warnings and `/admin` rendering).
+- Command: `uv run pytest tests/test_autopilot_flow.py -k 108` — exit 0, `8 passed` (`stall_alerts[1801-warning]`, `stall_alerts[14401-critical]`, `stall_alerts_read_only_through_service`, `stall_alerts_rendered_on_admin_overview`, `stall_boundary_at_exactly_1800_seconds`, `recent_progress_on_the_book_keeps_queued_chapters_quiet`, `all_accepted_book_has_no_alert`, `public_scope_omits_private_books_and_handles`).
+- Command: `uv run pytest -q tests/test_*.py` in 4 shards — exit 0 for each, `125 + 82 + 105 + 161 = 473 passed`, 0 failed.
+
 ## Real-world observations
 
 No real-world confirmation has been recorded.

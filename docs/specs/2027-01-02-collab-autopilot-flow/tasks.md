@@ -80,7 +80,7 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
 
 ## Task 5: Flow visibility with stall warnings
 
-- [ ] Complete the work and its applicable checks.
+- [x] Complete the work and its applicable checks.
 - Covers: REQ-108 / AC-108-1, AC-108-2
 - Files: `scripts/mcp_server/flow_health.py`, `scripts/mcp_server/service.py`, `scripts/mcp_server/admin_ui.py`, `tests/test_autopilot_flow.py` (new)
 - Dependencies: Task 4
@@ -94,7 +94,7 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
     - attempt counts are present;
     - public scope stays redacted.
   - Then extend `compute_flow_health` and the `/admin` overview rendering.
-- Completion evidence: Not executed.
+- Completion evidence: RED observed 2027-01-02 after adding the new `compute_flow_health` keyword parameters as an inert skeleton (the first run failed on the unknown keyword): `test_ac_108_1_stall_alerts[1801-warning]` and `[14401-critical]` gave `[] == [severity]`; `test_ac_108_1_stall_alerts_read_only_through_service` gave `[] == ['warning']`; `test_ac_108_2_public_scope_omits_private_books_and_handles` gave `[] == ['river-book']`; `test_ac_108_1_stall_alerts_rendered_on_admin_overview` found no `STALLED` badge (the alert was labelled `PAUSED · OFFLINE` with a role-count line). The 1800 s, all-accepted and in-book-progress boundaries passed against the skeleton. GREEN: `uv run pytest tests/test_autopilot_flow.py` gives `36 passed`; full suite `473 passed` (Run 4).
 
 ## Task 6: Docs, release, and live remedy run
 

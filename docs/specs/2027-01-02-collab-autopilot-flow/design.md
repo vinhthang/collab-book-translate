@@ -67,6 +67,7 @@ Sources: [spec.md](./spec.md), [decisions.md](./decisions.md)
 - Backoff state lives in memory. After a restart every chapter is immediately eligible, which is safe because INV-3 holds through the DB claim.
 - An `ADMIN` may still call `approve_override`, `reject` or `trigger_starved_fallback`. These paths stay, and the autopilot treats their results as ordinary state.
 - The public flow-health scope keeps REQ-093 redaction.
+- Stall activity (REQ-108) is measured per book: an open chapter's last activity is the latest of any `opened_at`, chapter `updated_at` or submission `updated_at` in its book. Chapters queued behind a chapter that is moving therefore raise no alert; a book that waits behind another book does. `compute_flow_health` takes `chapters_by_slug`, `autopilot` (in-memory `attempts`, `in_flight`, `next_attempt`, plus `evaluating`/pending submission summaries) and `now`, and returns `autopilot.books` with per-chapter `stage`, `attempts` and `last_activity`; attempt counts reset on restart. `scripts/mcp_server/admin_ui.py` labels `autopilot_stalled` alerts `STALLED` (server and client renderers) and renders the per-chapter table.
 
 ## Dependencies and unresolved design work
 

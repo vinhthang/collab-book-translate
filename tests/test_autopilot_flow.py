@@ -723,3 +723,141 @@ def test_ac_107_2_migrate_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         assert store.get_book("pending-tale")["status"] == ("active" if enabled else "pending_approval")
     finally:
         store.close()
+
+
+# ---------------------------------------------------------------------------
+# REQ-108: flow visibility with stall warnings
+# ---------------------------------------------------------------------------
+
+_NOW = 5_000_000.0
+
+
+def _iso(ts: float) -> str:
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _fh_book(slug: str = "river-book", *, license_id: str = "CC0-1.0", public: bool = True) -> dict[str, Any]:
+    return {
+        "slug": slug,
+        "title": "River Book",
+        "status": "active",
+        "license_id": license_id,
+        "access_mode": "public",
+        "public_corpus": public,
+    }
+
+
+def _fh_chapter(chapter_id: str, *, status: str = "open", age: float) -> dict[str, Any]:
+    return {
+        "chapter_id": chapter_id,
+        "chapter_num": int(chapter_id[2:]),
+        "status": status,
+        "opened_at": _NOW - age,
+        "updated_at": _iso(_NOW - age),
+    }
+
+
+def _stall_health(books: list[dict[str, Any]], chapters: dict[str, list[dict[str, Any]]], **kw: Any) -> dict[str, Any]:
+    from scripts.mcp_server.flow_health import compute_flow_health
+
+    return compute_flow_health(
+        agents=[],
+        books=books,
+        submissions=kw.pop("submissions", []),
+        chapters_by_slug=chapters,
+        autopilot=kw.pop("autopilot", {"attempts": {("river-book", "ch01"): 3}, "in_flight": set(), "next_attempt": {}}),
+        now=_NOW,
+        **kw,
+    )
+
+
+def _stalls(health: dict[str, Any]) -> list[dict[str, Any]]:
+    return [a for a in health["alerts"] if a["code"] == "autopilot_stalled"]
+
+
+@pytest.mark.parametrize(("age", "severity"), [(1801, "warning"), (14401, "critical")])
+def test_ac_108_1_stall_alerts(age: float, severity: str) -> None:
+    health = _stall_health([_fh_book()], {"river-book": [_fh_chapter("ch01", age=age), _fh_chapter("ch02", status="locked_seed", age=age)]})
+    stalls = _stalls(health)
+    assert [a["severity"] for a in stalls] == [severity]
+    assert stalls[0]["chapter_id"] == "ch01"
+    assert stalls[0]["affected_books"][0]["slug"] == "river-book"
+    assert "river-book/ch01" in stalls[0]["message"]
+    assert health["overall_status"] == severity
+    book = health["autopilot"]["books"][0]
+    assert book["slug"] == "river-book" and book["attempts"] == 3
+    assert {c["chapter_id"]: (c["stage"], c["attempts"]) for c in book["chapters"]} == {
+        "ch01": ("waiting", 3),
+        "ch02": ("waiting", 0),
+    }
+
+
+def test_ac_108_1_stall_alerts_read_only_through_service(tmp_path: Path) -> None:
+    from scripts.mcp_server.auth import AuthContext
+
+    _cfg, store, _rs, svc = _build_env(tmp_path)
+    _active_book(store, chapters=1)
+    old = time.time() - 1900
+    store._exec("UPDATE chapters SET opened_at = ?, updated_at = ? WHERE book_slug = ?", (old, _iso(old), "river-book"))
+    admin = AuthContext(tier="ADMIN", actor_id="admin:owner", handle="owner", client_ip_hash="a1")
+    try:
+        before = (store.list_chapters("river-book"), store.list_submissions(book_slug="river-book"))
+        health = svc.get_flow_health(admin, admin_view=True)
+        assert [a["severity"] for a in _stalls(health)] == ["warning"]
+        assert health["autopilot"]["books"][0]["slug"] == "river-book"
+        assert (store.list_chapters("river-book"), store.list_submissions(book_slug="river-book")) == before
+    finally:
+        store.close()
+
+
+def test_ac_108_2_stall_boundary_at_exactly_1800_seconds() -> None:
+    health = _stall_health([_fh_book()], {"river-book": [_fh_chapter("ch01", age=1800)]})
+    assert _stalls(health) == []
+
+
+def test_ac_108_2_recent_progress_on_the_book_keeps_queued_chapters_quiet() -> None:
+    # ch02 has waited 2 h, but ch01 changed 60 s ago: the book is moving, so nothing is stalled.
+    health = _stall_health([_fh_book()], {"river-book": [_fh_chapter("ch01", status="accepted", age=60), _fh_chapter("ch02", age=7200)]})
+    assert _stalls(health) == []
+
+
+def test_ac_108_2_all_accepted_book_has_no_alert() -> None:
+    health = _stall_health([_fh_book()], {"river-book": [_fh_chapter("ch01", status="accepted", age=99999)]})
+    assert _stalls(health) == []
+
+
+def test_ac_108_2_public_scope_omits_private_books_and_handles() -> None:
+    import json
+
+    books = [_fh_book(), _fh_book("secret-book", license_id="owner-permission", public=False)]
+    chapters = {"river-book": [_fh_chapter("ch01", age=2000)], "secret-book": [_fh_chapter("ch01", age=2000)]}
+    subs = [{"id": "s1", "book_slug": "river-book", "chapter_id": "ch01", "status": "remediation_required", "author_handle": "hidden-agent", "author_actor_id": "agent:hidden-agent", "updated_at": _iso(_NOW - 2000)}]
+    health = _stall_health(books, chapters, submissions=subs, scope="public", include_details=False)
+    assert [b["slug"] for b in health["autopilot"]["books"]] == ["river-book"]
+    assert [a["chapter_id"] for a in _stalls(health)] == ["ch01"]
+    dumped = json.dumps(health)
+    assert "secret-book" not in dumped and "hidden-agent" not in dumped
+
+
+def test_ac_108_1_stall_alerts_rendered_on_admin_overview(tmp_path: Path) -> None:
+    from starlette.testclient import TestClient
+
+    from scripts.mcp_server.app import create_app
+
+    cfg, store, _rs, svc = _build_env(tmp_path)
+    _active_book(store, chapters=2)
+    old = time.time() - 1900
+    store._exec("UPDATE chapters SET opened_at = ?, updated_at = ? WHERE book_slug = ?", (old, _iso(old), "river-book"))
+    autopilot.state_for(svc).attempts[("river-book", "ch01")] = 2
+    try:
+        with TestClient(create_app(cfg=cfg, service=svc)) as client:
+            html = client.get("/admin", headers={"authorization": f"Bearer {cfg.collab_admin_token}"}).text
+        block = re.search(r'<span class="badge badge-warn">STALLED</span> <strong>No progress on river-book[\s\S]*?</div>\s*</div>', html)
+        assert block is not None
+        assert "Need &ge;" not in block.group(0) and "river-book/ch01 is waiting after 2 autopilot attempt(s)" in block.group(0)
+        assert '<tr data-autopilot-book="river-book">' in html
+        assert "<td>ch01</td><td>waiting</td><td>2</td>" in html
+    finally:
+        store.close()

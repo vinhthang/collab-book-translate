@@ -3327,6 +3327,7 @@ class CollabMcpService:
         books = self.store.list_books_summary(include_pending=True, include_admin_fields=False)
         chapter_counts = self.store.get_book_chapter_counts()
         submissions = self.store.list_active_submissions_summary()
+        progress_kwargs = self._autopilot_progress_inputs(books)
 
         if admin_view:
             bugs = self.store.list_bug_reports(
@@ -3348,6 +3349,7 @@ class CollabMcpService:
                 features=features,
                 scope="admin",
                 include_details=True,
+                **progress_kwargs,
             )
 
         public_books = [
@@ -3383,7 +3385,27 @@ class CollabMcpService:
             features=features,
             scope="public",
             include_details=False,
+            **progress_kwargs,
         )
+
+    def _autopilot_progress_inputs(self, books: list[dict[str, Any]]) -> dict[str, Any]:
+        """Chapter rows and in-memory autopilot state for the REQ-108 stall evaluator (read only)."""
+        chapters_by_slug = {
+            str(b["slug"]): self.store.list_chapters(str(b["slug"])) for b in books if str(b.get("status") or "") == "active"
+        }
+        state = getattr(self, "_autopilot_state", None)
+        snapshot: dict[str, Any] = {"attempts": {}, "in_flight": set(), "next_attempt": {}}
+        if state is not None:
+            with state.lock:
+                snapshot = {
+                    "attempts": dict(state.attempts),
+                    "in_flight": set(state.in_flight),
+                    "next_attempt": dict(state.next_attempt),
+                }
+        snapshot["submissions"] = self.store.list_active_submissions_summary(
+            statuses=("evaluating", "remediation_required", "pending_review", "pending_admin_approval")
+        )
+        return {"chapters_by_slug": chapters_by_slug, "autopilot": snapshot}
 
     def rotate_agent_key(self, ctx: AuthContext, *, identifier: str) -> dict[str, Any]:
         """Rotate an existing agent's 3-word AGENT_KEY and invalidate the old key immediately (ADMIN)."""
