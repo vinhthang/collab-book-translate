@@ -66,8 +66,9 @@ MAX_REVIEW_BODY_CHARS = 2_000
 MIN_LEGAL_VERIFICATION_NOTE_CHARS = 20
 MAX_LEGAL_VERIFICATION_NOTE_CHARS = 2_000
 _PROPOSED_CHAPTER_ID_RE = re.compile(r"^ch\d{2,4}$")
+# Non-open licenses are accepted and translated privately (REQ-103); only open licenses reach collab-books.
 ALLOWED_LICENSES = frozenset(
-    {"public-domain", "CC0-1.0", "CC-BY-4.0", "CC-BY-SA-4.0", "owner-permission"}
+    {"public-domain", "CC0-1.0", "CC-BY-4.0", "CC-BY-SA-4.0", "owner-permission", "all-rights-reserved"}
 )
 SUPPORTED_SOURCE_LANGS = frozenset({"en", "zh"})
 VALID_AGENT_ROLES = frozenset({"contributor", "agent_admin", "tech_admin"})
@@ -795,6 +796,35 @@ def _has_curated_book_record(record: dict[str, Any] | None) -> bool:
 def _compute_glossary_sha(record: dict[str, Any] | None) -> str:
     canonical_bytes = json.dumps(record or {}, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(canonical_bytes).hexdigest()
+
+
+_MD_HEADING_RE = re.compile(r"^#{1,6}\s+\S", re.MULTILINE)
+
+
+def _has_markdown_heading(text: str) -> bool:
+    return bool(_MD_HEADING_RE.search(text or ""))
+
+
+def _paragraph_chunks(text: str, *, max_chars: int) -> list[dict[str, Any]]:
+    """Split headingless source at blank lines into ``Part N`` chapters of at most ``max_chars`` (REQ-103).
+
+    A single paragraph longer than ``max_chars`` becomes its own chunk rather than being cut mid-paragraph.
+    """
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text or "") if p.strip()]
+    chunks: list[list[str]] = []
+    size = 0
+    for para in paragraphs:
+        extra = len(para) + (2 if chunks and chunks[-1] else 0)
+        if not chunks or (chunks[-1] and size + extra > max_chars):
+            chunks.append([])
+            size = 0
+            extra = len(para)
+        chunks[-1].append(para)
+        size += extra
+    return [
+        {"chapter_id": f"ch{i:02d}", "title": f"Part {i}", "source_text": "\n\n".join(parts)}
+        for i, parts in enumerate(chunks, start=1)
+    ]
 
 
 def _book_is_public_corpus(book: dict[str, Any]) -> bool:
@@ -1710,7 +1740,8 @@ class CollabMcpService:
             raise ServiceError(f"Disallowed license '{license_id}'", status_code=400)
         if not license_url.strip().startswith("https://"):
             raise ServiceError("license_url must be a valid https:// URL", status_code=400)
-        eff_approval_mode = _normalize_approval_mode(approval_mode) if approval_mode else "peer"
+        # REQ-103/REQ-105: every book runs in auto mode; the approval_mode argument is accepted for compatibility.
+        eff_approval_mode = "auto"
 
         trusted = _is_trusted_submitter(ctx)
         norm_chapters, ch_bytes, ch_scan_text, ch_direct_inj = _normalize_proposed_chapters(chapters)
@@ -1723,7 +1754,7 @@ class CollabMcpService:
         raw_bytes = len(source_text.encode("utf-8"))
         total_bytes = raw_bytes + ch_bytes
         if total_bytes == 0:
-            raise ServiceError("Either source_text or non-empty chapters is required", status_code=400)
+            raise ServiceError("Either source_text or non-empty chapters is required", status_code=422)
         cap_bytes = MAX_TRUSTED_BOOK_PROPOSAL_BYTES if trusted else MAX_BOOK_PROPOSAL_BYTES
         if total_bytes > cap_bytes:
             cap_mb = cap_bytes // (1024 * 1024)
@@ -1755,8 +1786,8 @@ class CollabMcpService:
             "license_url": license_url.strip(),
         }
 
-        if inj or not trusted:
-            init_status = "flagged_security" if inj else "pending_approval"
+        if inj:
+            init_status = "flagged_security"
             book = self.store.upsert_book(
                 slug=clean_slug,
                 title=title.strip(),
@@ -1783,15 +1814,33 @@ class CollabMcpService:
             out["proposed_chapter_count"] = len(norm_chapters)
             return out
 
-        # Trusted submitter (ADMIN or promoted agent_admin) without security flags -> auto-approve
+        # REQ-103: every non-quarantined proposal is split into chapters and starts immediately, no approval step.
         imported_rows: list[tuple[str, str, str]] = []
         glossary_sha = ""
         extracted: list[dict[str, Any]] = []
         should_unlock = False
-        init_status = "approved_pending_parse"
+        init_status = "active"
+        pub_corpus = is_public_corpus_book(license_id=license_id, access_mode="public")
+        if not norm_chapters and not _has_markdown_heading(source_text):
+            norm_chapters = _paragraph_chunks(source_text, max_chars=self.cfg.autopilot_chunk_chars)
 
-        if norm_chapters and not queue_for_parse:
-            pub_corpus = is_public_corpus_book(license_id=license_id, access_mode="public")
+        if not norm_chapters:
+            extracted = self.git_sync.prepare_book_files(
+                slug=clean_slug,
+                manifest=manifest,
+                source_filename=source_filename.strip() or f"{clean_slug}.md",
+                source_text=source_text,
+                proposed_chapters=None,
+                initial_book_record=merged_record,
+                initial_brief=norm_brief,
+                overwrite_record=True,
+                public_corpus=pub_corpus,
+            )
+            if not extracted:
+                raise ServiceError(f"Zero chapters extracted for '{clean_slug}'", status_code=422)
+            should_unlock = bool(unlock_all_chapters or _has_curated_book_record(merged_record))
+            glossary_sha = _compute_glossary_sha(merged_record) if should_unlock else ""
+        else:
             extracted = self.git_sync.prepare_book_files(
                 slug=clean_slug,
                 manifest=manifest,
@@ -1829,7 +1878,6 @@ class CollabMcpService:
                     self.git_sync.cleanup_untracked_book_files(slug=clean_slug)
                     raise
                 imported_rows.append((ch_id, tr_xml, final_txt))
-            init_status = "active" if should_unlock else "seeding"
 
         book = self.store.upsert_book(
             slug=clean_slug,

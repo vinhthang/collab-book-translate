@@ -27,7 +27,7 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
 
 ## Task 2: Automatic intake and chunking
 
-- [ ] Complete the work and its applicable checks.
+- [x] Complete the work and its applicable checks.
 - Covers: REQ-103 / AC-103-1, AC-103-2; INV-1
 - Files: `scripts/mcp_server/service.py`, `tests/test_autopilot_flow.py` (new)
 - Dependencies: Task 1
@@ -41,7 +41,7 @@ Sources: [spec.md](./spec.md), [design.md](./design.md)
     - empty source returns `422`.
   - Then run intake inside `submit_book_proposal` and add `_paragraph_chunks`.
   - Update existing tests that assert `pending_approval` after a proposal.
-- Completion evidence: Not executed.
+- Completion evidence: RED observed 2027-01-02: `test_ac_103_1_open_license_proposal_is_active_immediately` failed with `'pending_approval' == 'active'`; `test_ac_103_1_non_open_license_is_active_and_private` failed with `Disallowed license 'all-rights-reserved'`; `test_ac_103_2_empty_source_is_rejected_without_a_book` failed with `400 == 422`; `test_ac_103_2_headingless_source_is_chunked_at_paragraphs` failed with a single chapter. `test_ac_103_2_injection_is_quarantined_with_no_chapters` passed before the change, because quarantine is unchanged. GREEN: `uv run pytest tests/test_autopilot_flow.py` gives `17 passed`. The extractor returns one large chapter for headingless text, so chunking triggers when the source has no Markdown heading line. Legacy tests encoding the retired intake are removed or adapted in the test-review pass (Task 3).
 
 ## Task 3: Automatic acceptance and uncapped revision
 
