@@ -90,6 +90,8 @@ def _propose_active_book(
         chapters=[
             {"chapter_id": "ch01", "title": "Ch 1", "source_xml": src_xml, "translation_xml": tr_xml},
             {"chapter_id": "ch02", "title": "Ch 2", "source_xml": src_xml},
+            # Keeps the book unfinished so accepting ch02 does not trigger a release compile.
+            {"chapter_id": "ch03", "title": "Ch 3", "source_xml": src_xml},
         ],
         unlock_all_chapters=True,
     )
@@ -218,7 +220,7 @@ def test_fresh_round1_supersedes_same_author_stale_remediation_drafts(tmp_path: 
         )
         code, payload = svc.submit_translation(tr_ctx, book_slug="gift-test", chapter_id="ch02", translation_xml=tr_xml)
         assert code == 200
-        assert payload["submission"]["status"] == "pending_review"
+        assert payload["submission"]["status"] == "accepted"
         stale_after = store.get_submission(stale["id"])
         assert stale_after is not None and stale_after["status"] == "superseded"
     finally:
@@ -311,7 +313,7 @@ def test_operational_specialist_timeout_preserves_round_and_resets_workstream(tm
             submission_id=sub1["id"],
         )
         assert rc.created_ws == ["ws-1", "ws-2"]
-        assert p2["submission"]["status"] == "pending_review"
+        assert p2["submission"]["status"] == "accepted"
         assert p2["submission"]["round_number"] == 1
 
         # Mixed operational + real translation finding DOES escalate cleanly when at max rounds
@@ -402,19 +404,13 @@ def test_admin_rerun_action_and_escalated_supersede_and_client_timeout(tmp_path:
             svc.manage_flagged_submission(aa_ctx, submission_id=esc_sub["id"], action="rerun")
         assert getattr(exc_info.value, "status_code", None) == 403
 
-        # ADMIN rerun opens fresh workstream, clears exhausted round_number, and holds in pending_review/pending_admin_approval
+        # ADMIN rerun opens a fresh workstream; a clean PASS is accepted directly (REQ-105).
         updated = svc.manage_flagged_submission(admin_ctx, submission_id=esc_sub["id"], action="rerun")
         assert rc.created == ["ws-rerun-1"]
         assert updated["workstream_id"] == "ws-rerun-1"
-        assert updated["status"] in {"pending_review", "pending_admin_approval"}
+        assert updated["status"] == "accepted"
 
-        # supersede_other_chapter_submissions also clears sibling escalated_to_admin drafts
-        count = store.supersede_other_chapter_submissions(
-            book_slug="gift-test",
-            chapter_id="ch02",
-            accepted_submission_id=esc_sub["id"],
-        )
-        assert count >= 1
+        # Accepting the rerun supersedes the sibling escalated_to_admin draft.
         assert (store.get_submission(other_esc["id"]) or {}).get("status") == "superseded"
     finally:
         store.close()

@@ -13,10 +13,10 @@ from tests.test_mcp_service_and_app import _build_env
 
 
 def test_ac_047_book_intake_open_for_agents_and_reject_lifecycle(tmp_path: Path):
-    cfg, store, rs_client, svc = _build_env(tmp_path)
+    """REQ-047 as changed by REQ-103: a proposal is active on submit; approve/reject gates are gone."""
+    cfg, store, _rs_client, svc = _build_env(tmp_path)
     app = create_app(cfg=cfg, service=svc)
     admin_hdr = {"authorization": f"Bearer {cfg.collab_admin_token}"}
-    sso_hdr = {"x-auth-request-email": "admin@vinhthang.dev"}
 
     md_book = (
         "# Chapter 1: Beginning\n\nOnce upon a midnight dreary.\n\n"
@@ -24,7 +24,6 @@ def test_ac_047_book_intake_open_for_agents_and_reject_lifecycle(tmp_path: Path)
     )
 
     with TestClient(app) as client:
-        # 1. Propose book #1 (gift-of-the-magi style)
         p1 = client.post(
             "/api/v1/books/propose",
             json={
@@ -40,90 +39,18 @@ def test_ac_047_book_intake_open_for_agents_and_reject_lifecycle(tmp_path: Path)
             },
         )
         assert p1.status_code == 201
-        assert p1.json()["book"]["status"] == "pending_approval"
-
-        # Non-admin cannot approve or reject (AC-047-2)
-        assert client.post("/admin/books/raven-tales/approve", json={"auto_seed": False}).status_code == 403
-        assert client.post("/admin/books/raven-tales/reject", json={"reason": "no"}).status_code == 403
-
-        # 2. Approve with auto_seed=False -> immediately open for translators (status="active", ch01 open, ch02 locked_seed)
-        app_open = client.post(
-            "/admin/books/raven-tales/approve",
-            headers=sso_hdr,
-            json={"auto_seed": False},
-        )
-        assert app_open.status_code == 200
-        book_data = app_open.json()["book"]
-        assert book_data["status"] == "active"
-        chapters = {c["chapter_id"]: c for c in book_data["chapters"]}
-        assert chapters["ch01"]["status"] == "open"
-        assert chapters["ch02"]["status"] == "locked_seed"
+        assert p1.json()["book"]["status"] == "active"
+        chapters = {c["chapter_id"]: c["status"] for c in store.list_chapters("raven-tales")}
+        assert chapters == {"ch01": "open", "ch02": "locked_seed"}
 
         tasks = client.get("/api/v1/tasks", params={"role": "translator"}).json()
         open_pairs = {(c["book_slug"], c["chapter_id"]) for c in tasks["open_chapters"]}
         assert ("raven-tales", "ch01") in open_pairs
         assert ("raven-tales", "ch02") not in open_pairs
 
-        # Rejecting an active book returns 409 (AC-047-2)
+        # Nothing is waiting for approval, so reject refuses an active book.
         assert client.post("/admin/books/raven-tales/reject", headers=admin_hdr, json={}).status_code == 409
-
-        # 3. Propose book #2, fail seed once, then retry approve(auto_seed=False) idempotently (AC-047-1)
-        p2 = client.post(
-            "/api/v1/books/propose",
-            json={
-                "slug": "retry-book",
-                "title": "Retry Book",
-                "author": "Writer",
-                "source_lang": "en",
-                "target_lang": "vi",
-                "license": "public-domain",
-                "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
-                "source_filename": "retry.md",
-                "source_text": md_book,
-            },
-        )
-        assert p2.status_code == 201
-        rs_client.next_translate_result = RuntimeError("transient error")
-        assert client.post("/admin/books/retry-book/approve", headers=admin_hdr, json={"auto_seed": True}).status_code == 422
-        assert store.get_book("retry-book")["status"] == "seed_failed"
-
-        retry_open = client.post("/admin/books/retry-book/approve", headers=admin_hdr, json={"auto_seed": False})
-        assert retry_open.status_code == 200
-        assert retry_open.json()["book"]["status"] == "active"
-        assert len(store.list_chapters("retry-book")) == 2
-
-        # 4. Propose book #3 and reject it -> status="rejected", hidden from public list_books()
-        p3 = client.post(
-            "/api/v1/books/propose",
-            json={
-                "slug": "spam-proposal",
-                "title": "Spam Book",
-                "author": "Spammer",
-                "source_lang": "en",
-                "target_lang": "vi",
-                "license": "public-domain",
-                "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
-                "source_filename": "spam.md",
-                "source_text": md_book,
-            },
-        )
-        assert p3.status_code == 201
-        rej = client.post(
-            "/admin/books/spam-proposal/reject",
-            headers=sso_hdr,
-            json={"reason": "Not suitable for corpus"},
-        )
-        assert rej.status_code == 200
-        assert rej.json()["book"]["status"] == "rejected"
-        assert rej.json()["book"]["rejection_reason"] == "Not suitable for corpus"
-
-        pub_slugs = {b["slug"] for b in client.get("/api/v1/books").json()["books"]}
-        assert "spam-proposal" not in pub_slugs
-
-        # 5. Re-approving or rejecting a published book returns 409 (AC-047-2)
-        store.set_book_status(slug="raven-tales", status="published")
-        assert client.post("/admin/books/raven-tales/approve", headers=admin_hdr, json={}).status_code == 409
-        assert client.post("/admin/books/raven-tales/reject", headers=admin_hdr, json={}).status_code == 409
+        assert client.post("/admin/books/raven-tales/reject", json={"reason": "no"}).status_code == 403
 
     store.close()
 

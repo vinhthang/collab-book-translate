@@ -135,7 +135,15 @@ Governing specification: [spec.md](./spec.md)
 
 ## Execution evidence
 
-No checks have been executed.
+### Run 1 — 2027-01-02
+
+- Scope: Tasks 1–2 (REQ-104 loop, REQ-106 no countdown failures, REQ-103 auto intake) plus the legacy-test review.
+- Command: `uv run pytest tests/test_autopilot_flow.py` — exit 0, `17 passed`.
+- Command: `uv run pytest -q tests/test_*.py` in 4 shards — exit 0 for each, `125 + 63 + 105 + 161 = 454 passed`, 0 failed.
+- Legacy tests encoding the retired gated intake:
+  - Deleted, because they only exercised a retired gate: `test_mcp_seed_review_and_presplit.py::test_ac_050_seed_to_review_queue_peer_review_and_admin_merge` (held seed + peer/admin merge); `test_mcp_workflow_v2.py::test_ac_053_approved_pending_parse_to_agent_admin_parse_and_ch01_seed` (`approved_pending_parse` queue); `test_mcp_agent_admin_legal_book_approval.py::test_service_agent_admin_legal_verification_boundaries` and `::test_e2e_agent_admin_legal_approval_mcp_rest_ui_cli_and_v4100` (agent_admin legal approval of `pending_approval` books).
+  - Rewritten to REQ-103/REQ-105 semantics (proposal `active` at once, PASS `accepted`): `test_ac_047_*`, `test_req_075_*`, the three `test_mcp_bug_a902a139_*` tests (a third chapter keeps the book unfinished), `test_req_064_*`, both `test_ac_051_presplit_*` tests (empty source is `422`), `test_req_061_*`, `test_req_063_*`, `test_ac_052_*`, `test_ac_054_full_queries_neighbor_context_and_submission_visibility` (was `test_ac_054_and_055_*`; peer CHANGES_REQUESTED/APPROVE steps removed), and `test_review_client_engine_overrides_and_background_submission`.
+  - `test_ac_042_intake_seed_starved_fallback_git_sync_and_release_compile` now drives the whole flow through `autopilot.run_iteration`: proposal `active`, a failed translation retries, then `ch01` and `ch02` pass review and the book is `published` with EPUB/PDF/DOCX compiled, with no admin call.
 
 ## Real-world observations
 

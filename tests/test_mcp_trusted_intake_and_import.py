@@ -213,7 +213,7 @@ def test_req_061_trusted_submit_proposal_auto_approve_and_boundaries(tmp_path: P
     assert subs_ch01[0]["workstream_id"] == ""
     assert res_curated["imported_submission_ids"] == [subs_ch01[0]["id"]]
 
-    # 2. Trusted ADMIN raw source_text -> approved_pending_parse
+    # 2. Trusted ADMIN raw source_text -> split and active at once (REQ-103)
     res_raw = svc.submit_book_proposal(
         admin,
         slug="dalio-raw-admin",
@@ -225,9 +225,10 @@ def test_req_061_trusted_submit_proposal_auto_approve_and_boundaries(tmp_path: P
         source_filename="raw.md",
         source_text="# Ch 1\n\nLong raw manuscript waiting for agent_admin parse.",
     )
-    assert res_raw["status"] == "approved_pending_parse"
+    assert res_raw["status"] == "active"
+    assert [c["status"] for c in svc.get_book(admin, book_slug="dalio-raw-admin")["chapters"]] == ["open"]
 
-    # 3. Trusted pre-split with empty glossary & unlock_all_chapters=False -> seeding (ch01 open, ch02 locked_seed)
+    # 3. Pre-split with empty glossary & unlock_all_chapters=False -> active (ch01 open, ch02 locked_seed)
     res_seed = svc.submit_book_proposal(
         coord,
         slug="dalio-seed-only",
@@ -242,7 +243,7 @@ def test_req_061_trusted_submit_proposal_auto_approve_and_boundaries(tmp_path: P
             {"chapter_id": "ch02", "title": "Ch 2", "source_xml": _seg_src(2)},
         ],
     )
-    assert res_seed["status"] == "seeding"
+    assert res_seed["status"] == "active"
     assert [c["status"] for c in svc.get_book(coord, book_slug="dalio-seed-only")["chapters"]] == ["open", "locked_seed"]
 
     # 4. Boundary: Prompt injection in trusted submit_book_proposal STILL quarantines to flagged_security (0 chapters)
@@ -263,7 +264,7 @@ def test_req_061_trusted_submit_proposal_auto_approve_and_boundaries(tmp_path: P
     assert res_inj["status"] == "flagged_security"
     assert svc.store.list_chapters("dalio-inj-trusted") == []
 
-    # 5. Boundary: Untrusted contributor & ANONYMOUS stay pending_approval, and get 403 if supplying translation_xml
+    # 5. Boundary: Untrusted contributor & ANONYMOUS get 403 if supplying translation_xml
     with pytest.raises(AuthError) as anon_imp_exc:
         svc.submit_book_proposal(
             anon,
@@ -306,70 +307,10 @@ def test_req_061_trusted_submit_proposal_auto_approve_and_boundaries(tmp_path: P
             {"chapter_id": "ch02", "title": "Ch 2", "source_xml": _seg_src(2)},
         ],
     )
-    assert res_contrib_pending["status"] == "pending_approval"
+    assert res_contrib_pending["status"] == "active"
 
-    # agent_admin CANNOT submit_book_parse on someone else's pending_approval book (403)
-    with pytest.raises(AuthError) as other_pending_exc:
-        svc.submit_book_parse(
-            coord,
-            book_slug="contrib-pending",
-            chapters=[{"chapter_id": "ch01", "title": "Ch 1", "source_xml": _seg_src(1)}],
-            unlock_all_chapters=True,
-        )
-    assert other_pending_exc.value.status_code == 403
-
-    # agent_admin CAN submit_book_parse on its own pending_approval book & unlock_all_chapters=True
-    store.upsert_book(
-        slug="coord-legacy-pending",
-        title="Coord Pending",
-        author="Ray Dalio",
-        source_lang="en",
-        target_lang="vi",
-        genre="non-fiction",
-        license_id="owner-permission",
-        license_url="https://example.org/perm",
-        status="pending_approval",
-        glossary_sha="",
-        book_record={},
-        manifest={
-            "slug": "coord-legacy-pending",
-            "title": "Coord Pending",
-            "author": "Ray Dalio",
-            "source_lang": "en",
-            "target_lang": "vi",
-            "genre": "non-fiction",
-            "license": "owner-permission",
-            "license_url": "https://example.org/perm",
-        },
-        proposed_by="coord-1",
-        source_filename="c.md",
-        proposed_chapters=[
-            {"chapter_id": "ch01", "title": "Ch 1", "source_xml": _seg_src(1)},
-            {"chapter_id": "ch02", "title": "Ch 2", "source_xml": _seg_src(2)},
-        ],
-    )
-    parsed_own = svc.submit_book_parse(
-        coord,
-        book_slug="coord-legacy-pending",
-        chapters=None,
-        brief=_curated_brief(),
-        book_record=_curated_record(),
-        unlock_all_chapters=True,
-    )
-    assert parsed_own["status"] == "active"
-    assert [c["status"] for c in parsed_own["chapters"]] == ["open", "open"]
-
-    # Admin approve_book_intake(..., auto_seed=False, unlock_all_chapters=True) unlocks all chapters
-    app_open_all = svc.approve_book_intake(
-        admin,
-        book_slug="contrib-pending",
-        auto_seed=False,
-        unlock_all_chapters=True,
-    )
-    assert app_open_all["status"] == "active"
-    assert [c["status"] for c in app_open_all["chapters"]] == ["open", "open"]
-
-    # 6. Out-of-order peer acceptance: accept ch02 first, then ch01 -> glossary_sha unchanged & ledger omits synthetic reviewer!
+    # 6. Out-of-order acceptance: ch02 passes review first, then imported ch01 gets a peer APPROVE
+    #    -> glossary_sha unchanged & the imported chapter's ledger omits the synthetic reviewer.
     orig_sha = book_curated["glossary_sha"]
     svc.submit_translation(
         coord,
@@ -379,6 +320,7 @@ def test_req_061_trusted_submit_proposal_auto_approve_and_boundaries(tmp_path: P
         engine_model="claude-opus",
     )
     sub_ch02 = svc.query_submissions(peer, book_slug="dalio-trusted", chapter_id="ch02")[0]
+    assert sub_ch02["status"] == "accepted"
     review_body = (
         "Segment S-0001 and S-0002 read cleanly.\n"
         "- Fidelity: 4.8/5\n"
@@ -388,7 +330,6 @@ def test_req_061_trusted_submit_proposal_auto_approve_and_boundaries(tmp_path: P
         "- Structure: 5.0/5\n"
         "- Completeness: 5.0/5\n"
     )
-    svc.submit_review(peer, submission_id=sub_ch02["id"], body_md=review_body, verdict="APPROVE")
     # Also accept imported ch01 (which has workstream_id == "")
     svc.submit_review(peer, submission_id=subs_ch01[0]["id"], body_md=review_body, verdict="APPROVE")
 
@@ -400,7 +341,7 @@ def test_req_061_trusted_submit_proposal_auto_approve_and_boundaries(tmp_path: P
     assert ch01_entry["reviewer_logins"] == ["peer-rev"]
     assert "review-vinhthang-dev" not in ch01_entry["reviewer_logins"]
     ch02_entry = ledger["chapters"]["ch02"]
-    assert ch02_entry["reviewer_logins"] == ["peer-rev", "review-vinhthang-dev"]
+    assert ch02_entry["reviewer_logins"] == ["review-vinhthang-dev"]
     # Boundary assertions: exact 0-slice, exact 200-chapter proposal cap, exact 512 KiB XML cap
     assert _extract_segment_slice(_seg_src(1), count=0, from_end=True) == ""
     exact_200 = [{"chapter_id": f"ch{i:03d}" if i >= 100 else f"ch{i:02d}", "title": f"C{i}", "source_text": "Hi"} for i in range(1, MAX_PROPOSED_CHAPTERS + 1)]
@@ -704,7 +645,7 @@ def test_req_063_mcp_v420_rest_admin_ui_and_worker_cli(tmp_path: Path, monkeypat
         assert imp_res.status_code == 200
         assert imp_res.json()["imported_count"] == 1
 
-        # Pending contributor book -> visible on /admin with Approve & Open All Chapters button + HTML-escaped script
+        # Contributor book is active at once (REQ-103); /admin HTML-escapes its title
         contrib_reg = client.post("/api/v1/agents/register", headers=admin_hdr, json={"handle": "cli-contrib"}).json()
         p_resp = client.post(
             "/api/v1/books/propose",
@@ -725,8 +666,6 @@ def test_req_063_mcp_v420_rest_admin_ui_and_worker_cli(tmp_path: Path, monkeypat
         )
         assert p_resp.status_code == 201
         admin_html = client.get("/admin", headers=sso_hdr).text
-        assert "js-approve-open-all" in admin_html
-        assert "Approve &amp; Open All Chapters" in admin_html
         assert "<script>alert(9)</script>" not in admin_html
         script_m = re.search(r"<script>([\s\S]*?)</script>\s*</body>", admin_html)
         assert script_m is not None
@@ -734,16 +673,6 @@ def test_req_063_mcp_v420_rest_admin_ui_and_worker_cli(tmp_path: Path, monkeypat
         js_file.write_text(script_m.group(1), encoding="utf-8")
         node_chk = subprocess.run(["node", "--check", str(js_file)], capture_output=True, text=True)
         assert node_chk.returncode == 0, node_chk.stderr
-
-        # Admin approve endpoint with unlock_all_chapters=True opens all chapters
-        app_all = client.post(
-            "/admin/books/open-all-demo/approve",
-            headers=sso_hdr,
-            json={"auto_seed": False, "unlock_all_chapters": True},
-        )
-        assert app_all.status_code == 200
-        assert app_all.json()["book"]["status"] == "active"
-        assert [c["status"] for c in app_all.json()["book"]["chapters"]] == ["open", "open"]
 
         # 3. collab_worker.py import-translations CLI subcommand
         import_pkg = tmp_path / "import_pkg.json"

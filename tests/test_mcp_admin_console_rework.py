@@ -8,7 +8,6 @@ import re
 import subprocess
 from typing import Any
 from unittest.mock import patch
-import pytest
 from starlette.testclient import TestClient
 
 from scripts.mcp_server.app import create_app
@@ -438,8 +437,6 @@ def test_req_075_admin_workspace_console_ui_unified_chrome_and_v450(tmp_path: Pa
             "/admin/read/console-dalio",
             sub_id,
             "async function pollSeedCompletion",
-            '<button class="btn btn-sec js-approve-open-all" data-slug="pending-no-presplit">',
-            '<button class="btn js-approve-queue-parse" data-slug="pending-no-presplit">',
             '<div class="bug-item" data-bug-group="open"><div class="card card-action">',
             '<div class="bug-item" data-bug-group="resolved"><div class="card">',
             '<details>\n        <summary>Inspect bug details</summary>\n        <pre>Already handled detailed bug.</pre>',

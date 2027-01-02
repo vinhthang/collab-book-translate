@@ -323,7 +323,7 @@ def test_req_064_section_type_classification_backfill_and_boilerplate_auto_accep
         _classify_chapter_section_type("ch09", "Real Chapter", body_src, explicit="invalid_section")
     assert bad_exc.value.status_code == 400
 
-    # approval_mode='manual' keeps boilerplate in pending_admin_approval
+    # REQ-103: a requested approval_mode='manual' is ignored; boilerplate is still auto-accepted.
     svc.submit_book_proposal(
         aa_ctx,
         slug="manual-matter",
@@ -339,8 +339,8 @@ def test_req_064_section_type_classification_backfill_and_boilerplate_auto_accep
             {"chapter_id": "ch01", "title": "Bìa sách (Cover)", "source_xml": cover_src, "translation_xml": cover_tr},
         ],
     )
-    assert store.get_chapter("manual-matter", "ch01")["status"] == "open"
-    assert svc.query_submissions(aa_ctx, book_slug="manual-matter", chapter_id="ch01")[0]["status"] == "pending_admin_approval"
+    assert store.get_book("manual-matter")["approval_mode"] == "auto"
+    assert store.get_chapter("manual-matter", "ch01")["status"] == "accepted"
 
 
 def test_req_065_reviewer_queue_pagination_full_uuid_and_body_first_ordering(tmp_path: Path) -> None:
